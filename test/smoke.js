@@ -45,7 +45,7 @@ function get(p, headers = {}) {
   try {
     start('demo/demo-server.js', { DEMO_PORT: String(DEMO_PORT) });
     start('demo/demo-server.js', { DEMO_PORT: String(DEMO_PORT2) });
-    start('server.js', { PORT: String(PORT), GRIDLINK_HOME: tmp });
+    start('server.js', { PORT: String(PORT), GRIDLINK_HOME: tmp, GRIDLINK_OFFLINE: '1' }); // 测试不发任何外部请求
     for (let i = 0; i < 50; i++) { const r = await get('/healthz'); if (r.status === 200) break; await sleep(100); }
 
     // ---- HTTP ----
@@ -54,6 +54,14 @@ function get(p, headers = {}) {
     ok('xterm 本地提供', (await get('/vendor/xterm.js')).status === 200);
     ok('拒绝路径穿越', [403, 404].includes((await get('/..%2fconfig.json')).status));
     ok('拒绝非本机 Host', (await get('/', { Host: 'evil.example:3299' })).status === 403);
+    // ---- 地图 ----
+    ok('离线底图瓦片', (await get('/tiles/sat/0/0/0.jpg')).status === 200 && (await get('/tiles/sat/5/27/12.jpg')).status === 200);
+    ok('离线时没缓存的高清瓦片返回 404', (await get('/tiles/sat/9/400/200.jpg')).status === 404 && (await get('/tiles/dem/8/100/100.png')).status === 404);
+    ok('瓦片参数越界被拒绝', (await get('/tiles/sat/3/99/0.jpg')).status === 404 && (await get('/tiles/xyz/0/0/0.jpg')).status !== 200);
+    ok('地球引擎和国界数据', (await get('/vendor/cesium/Cesium.js')).status === 200 && (await get('/earth/borders.json')).status === 200 && (await get('/earth/labels.json')).body.includes('中国'));
+    ok('地球引擎目录不能穿越', [403, 404].includes((await get('/vendor/cesium/..%2f..%2fconfig.json')).status));
+    const geoMod = require(path.join(ROOT, 'lib', 'geo.js'));
+    ok('内网 IP 识别', ['10.1.2.3', '192.168.1.5', '172.20.0.1', '127.0.0.1', '100.64.1.1', 'fd00::1'].every(geoMod.isPrivate) && !['8.8.8.8', '16.176.231.248', '2001:4860::8888'].some(geoMod.isPrivate));
     ok('拒绝无口令关闭', await new Promise(r => { const q = http.request({ host: '127.0.0.1', port: PORT, path: '/internal/shutdown', method: 'POST', agent: false }, res => { res.resume(); r(res.statusCode === 403); }); q.on('error', () => r(false)); q.end(); }));
 
     // ---- WebSocket：错误来源被拒 ----
@@ -72,12 +80,15 @@ function get(p, headers = {}) {
     await new Promise(r => ws.on('open', r));
     const hosts = await waitFor(m => m.t === 'hosts', 3000, 'hosts');
     ok('收到服务器清单', hosts.hosts.length === 4);
-    ok('密码不会发给浏览器', !JSON.stringify(hosts).includes('"password"') && hosts.hosts.find(h => h.name === 'saved-pw').hasPassword === true);
+    const geoHosts = await waitFor(m => m.t === 'hosts' && m.hosts.find(h => h.name === 'dead').geo.src === 'private', 6000, 'geo private').catch(() => null);
+    ok('位置：手动城市优先，内网 IP 不查询', geoHosts && geoHosts.hosts.find(h => h.name === 'demo').geo.src === 'manual' && geoHosts.hosts.find(h => h.name === 'inner').geo.src === 'manual');
+    ok('密码不会发给浏览器',!JSON.stringify(hosts).includes('"password"') && hosts.hosts.find(h => h.name === 'saved-pw').hasPassword === true);
 
-    const st = await waitFor(m => m.t === 'status' && m.name === 'dead', 6000, 'probe dead');
-    ok('检测：不通的端口', st.s.st === 'down');
-    const st2 = await waitFor(m => m.t === 'status' && m.name === 'demo', 6000, 'probe demo');
-    ok('检测：可达', st2.s.st === 'ok' && st2.s.rtt >= 1);
+    // 启动时的检测可能在连上之前就做完了：结果会出现在服务器清单的 status 里，否则等 status 消息
+    const statusOf = async name => (hosts.status && hosts.status[name]) || (await waitFor(m => m.t === 'status' && m.name === name, 6000, 'probe ' + name)).s;
+    ok('检测：不通的端口', (await statusOf('dead')).st === 'down');
+    const st2 = await statusOf('demo');
+    ok('检测：可达', st2.st === 'ok' && st2.rtt >= 1);
 
     // ---- 首次连接：确认指纹 + 输入密码 ----
     sendj({ t: 'open', sid: 'a', name: 'demo', cols: 100, rows: 30 });

@@ -29,11 +29,11 @@ function render(size) {
   const k = size / 32;
   const sw = w => Math.max(w, 1.15 / k); // 小图标上线条至少约 1 像素
   const layers = [
-    { rgb: [3, 6, 10], a: 1, hit: (x, y) => { const r = 6; const cx = Math.min(Math.max(x, r), 32 - r), cy = Math.min(Math.max(y, r), 32 - r); return Math.hypot(x - cx, y - cy) <= r; } },
-    { rgb: [60, 255, 142], a: .16, hit: (x, y) => inPoly(x, y, hexInner) },
-    { rgb: [30, 227, 255], a: 1, hit: (x, y) => nearEdges(x, y, polyEdges(hexOuter), sw(1.7)) },
-    { rgb: [60, 255, 142], a: 1, hit: (x, y) => nearEdges(x, y, polyEdges(hexInner), sw(1.2)) },
-    { rgb: [234, 252, 255], a: 1, hit: (x, y) => nearEdges(x, y, [[[12, 13.5], [15, 16]], [[15, 16], [12, 18.5]], [[16.5, 19], [20.5, 19]]], sw(1.7)) },
+    { rgb: [255, 236, 244], a: 1, hit: (x, y) => { const r = 7; const cx = Math.min(Math.max(x, r), 32 - r), cy = Math.min(Math.max(y, r), 32 - r); return Math.hypot(x - cx, y - cy) <= r; } },
+    { rgb: [255, 158, 199], a: .35, hit: (x, y) => inPoly(x, y, hexInner) },
+    { rgb: [240, 96, 158], a: 1, hit: (x, y) => nearEdges(x, y, polyEdges(hexOuter), sw(1.9)) },
+    { rgb: [169, 139, 255], a: 1, hit: (x, y) => nearEdges(x, y, polyEdges(hexInner), sw(1.3)) },
+    { rgb: [90, 39, 71], a: 1, hit: (x, y) => nearEdges(x, y, [[[12, 13.5], [15, 16]], [[15, 16], [12, 18.5]], [[16.5, 19], [20.5, 19]]], sw(1.8)) },
   ];
   const N = 4, px = Buffer.alloc(size * size * 4);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {

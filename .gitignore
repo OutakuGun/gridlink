@@ -11,3 +11,6 @@ dist/
 # 依赖：已从 ssh-quick 复制；换电脑时复制 node_modules 或执行 npm install
 node_modules/
 secret.key
+# 地图瓦片缓存、IP 定位缓存（本机数据）
+tile-cache/
+geo-cache.json

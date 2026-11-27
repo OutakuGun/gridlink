@@ -14,6 +14,8 @@ const { connectChain, friendly, isNetworkError } = require('./lib/connect');
 const metrics = require('./lib/metrics');
 const audit = require('./lib/audit');
 const secrets = require('./lib/secrets');
+const geo = require('./lib/geo');
+const tiles = require('./lib/tiles');
 
 const VERSION = require('./package.json').version;
 const PORT = parseInt(process.env.PORT, 10) || 3200;
@@ -34,16 +36,20 @@ const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
 
 /* ---------------- 静态文件 ---------------- */
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.json': 'application/json' };
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon', '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.wasm': 'application/wasm',
+  '.woff2': 'font/woff2', '.xml': 'application/xml', '.ktx2': 'image/ktx2', '.glb': 'model/gltf-binary', '.txt': 'text/plain; charset=utf-8',
+};
 const VENDOR = {
   '/vendor/xterm.js': 'node_modules/xterm/lib/xterm.js',
   '/vendor/xterm.css': 'node_modules/xterm/css/xterm.css',
   '/vendor/xterm-addon-fit.js': 'node_modules/xterm-addon-fit/lib/xterm-addon-fit.js',
 };
-function serveFile(res, file) {
+function serveFile(res, file, cache) {
   fs.readFile(file, (e, buf) => {
     if (e) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not found'); return; }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' });
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': cache || 'no-cache', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' });
     res.end(buf);
   });
 }
@@ -61,6 +67,23 @@ const server = http.createServer((req, res) => {
   }
   if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
   if (VENDOR[p]) { serveFile(res, path.join(P.APP, VENDOR[p])); return; }
+  // 地图瓦片：离线底图 → 缓存 → 联网下载
+  const tm = /^\/tiles\/(sat|dem)\/(\d+)\/(\d+)\/(\d+)\.(jpg|png)$/.exec(p);
+  if (tm) {
+    tiles.getTile(tm[1], +tm[2], +tm[3], +tm[4], mapsOnline).then(t => {
+      if (!t) { res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return; }
+      res.writeHead(200, { 'Content-Type': t.type, 'Cache-Control': 'public, max-age=604800' });
+      res.end(t.buf);
+    }, () => { res.writeHead(500); res.end(); });
+    return;
+  }
+  // 地球引擎（Cesium，本地文件）
+  if (p.startsWith('/vendor/cesium/')) {
+    const f = path.resolve(P.VENDOR, 'cesium', '.' + p.slice('/vendor/cesium'.length));
+    if (!f.startsWith(path.join(P.VENDOR, 'cesium') + path.sep)) { res.writeHead(403); res.end(); return; }
+    serveFile(res, f, 'public, max-age=86400');
+    return;
+  }
   const file = path.resolve(P.PUBLIC, '.' + (p === '/' ? '/index.html' : p));
   if (!file.startsWith(P.PUBLIC + path.sep)) { res.writeHead(403); res.end(); return; }
   serveFile(res, file);
@@ -79,18 +102,74 @@ const two = n => String(n).padStart(2, '0');
 const dur = ms => { const s = Math.floor(ms / 1000); return `${two(Math.floor(s / 3600))}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`; };
 const clampInt = (v, a, b, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.max(a, Math.min(b, n)) : d; };
 
+/* ---------------- 位置（手动城市 > IP 定位 > 跟随跳板机 > 放在我附近） ---------------- */
+const geoHosts = new Map(); // 服务器地址 → { ip, private, geo, error, at }
+let meGeo = null, meGeoErr = null;
+let mapsOnline = true;
+function placeOf(h, byName, depth = 0) {
+  if (typeof h.lat === 'number') return { lat: h.lat, lon: h.lon, src: 'manual', place: h.city };
+  const g = geoHosts.get(h.host);
+  if (g && g.geo) return { lat: g.geo.lat, lon: g.geo.lon, src: 'ip', place: [g.geo.city, g.geo.country].filter(Boolean).join(' · '), ip: g.ip, org: g.geo.org || '' };
+  if (h.jump && depth < 5 && byName[h.jump]) {
+    const p = placeOf(byName[h.jump], byName, depth + 1);
+    if (p.lat != null) return { ...p, src: 'jump', place: `跟随跳板机 ${h.jump}（${p.place || '位置未知'}）`, ip: g && g.ip, org: '' };
+  }
+  return { lat: null, lon: null, src: g ? (g.private ? 'private' : 'error') : 'pending', place: '', ip: g && g.ip, error: g && g.error };
+}
 function hostsMessage() {
   let c;
   try { c = config.load(); } catch (e) { return { t: 'hosts', error: e.message, hosts: [], settings: null, status: {}, launched: LAUNCHED, version: VERSION }; }
+  mapsOnline = c.maps.online !== false;
+  const inv = config.inventory(c);
+  const byName = Object.fromEntries(inv.map(h => [h.name, h]));
+  const hosts = config.hostsForBrowser(inv).map((b, i) => {
+    const p = placeOf(inv[i], byName);
+    return { ...b, lat: p.lat, lon: p.lon, geo: { src: c.geo.enabled === false && p.src !== 'manual' ? 'off' : p.src, place: p.place, ip: p.ip || null, org: p.org || '', error: p.error || null } };
+  });
+  const settings = config.settingsForBrowser(c);
+  if (c.me.auto !== false && meGeo) Object.assign(settings.me, { lat: meGeo.lat, lon: meGeo.lon, src: 'ip', place: [meGeo.city, meGeo.country].filter(Boolean).join(' · ') });
+  else if (c.me.auto !== false && meGeoErr) settings.me.geoError = meGeoErr;
   return {
     t: 'hosts',
-    hosts: config.hostsForBrowser(config.inventory(c)),
-    settings: config.settingsForBrowser(c),
+    hosts,
+    settings,
     status: Object.fromEntries(status),
     launched: LAUNCHED,
     version: VERSION,
     dataDir: P.DATA,
   };
+}
+
+// 按 IP 推断位置：有手动城市的不查；查过的 1 小时内不重查（缓存文件另有 30 天有效期）
+let geoBusy = false, geoAgain = false;
+async function refreshGeo() {
+  if (geoBusy) { geoAgain = true; return; }
+  geoBusy = true;
+  try {
+    do {
+      geoAgain = false;
+      const c = config.load();
+      if (c.me.auto !== false) {
+        try { meGeo = await geo.locateMe(); meGeoErr = null; } catch (e) { meGeoErr = e.message; }
+        broadcastAll(hostsMessage());
+      }
+      if (c.geo.enabled !== false) {
+        let n = 0;
+        for (const h of config.inventory(c)) {
+          if (typeof h.lat === 'number') continue;
+          const prev = geoHosts.get(h.host);
+          if (prev && (prev.geo || prev.private) && Date.now() - prev.at < 3600e3) continue;
+          geoHosts.set(h.host, { ...(await geo.locateHost(h.host)), at: Date.now() });
+          if (++n % 3 === 0) broadcastAll(hostsMessage()); // 边查边更新地图
+        }
+        if (n) broadcastAll(hostsMessage());
+      }
+    } while (geoAgain);
+  } catch (e) {
+    console.error('geo', e);
+  } finally {
+    geoBusy = false;
+  }
 }
 
 /* ---------------- 连通性检测（TCP 连 SSH 端口，不登录） ---------------- */
@@ -300,7 +379,7 @@ async function handle(ws, m) {
     case 'close': if (s) closeSession(ws, s, '已关闭', true); return;
     case 'answer': { const r = ws.asks.get(m.qid); if (r) r(m.value); return; }
     case 'probe': probeAll(m.name || null); return;
-    case 'reload': send(ws, hostsMessage()); return;
+    case 'reload': send(ws, hostsMessage()); refreshGeo(); return;
     case 'saveHost':
       try {
         const input = { ...(m.host || {}) };
@@ -312,6 +391,7 @@ async function handle(ws, m) {
         send(ws, { t: 'saved', ok: true, name: h.name });
         broadcastAll(hostsMessage());
         probeAll(h.name);
+        refreshGeo();
       } catch (e) { send(ws, { t: 'saved', ok: false, msg: e.message }); }
       return;
     case 'deleteHost':
@@ -321,6 +401,7 @@ async function handle(ws, m) {
         audit('cfg', `删除服务器 ${m.name}`);
         send(ws, { t: 'saved', ok: true, deleted: m.name });
         broadcastAll(hostsMessage());
+        refreshGeo();
       } catch (e) { send(ws, { t: 'saved', ok: false, msg: e.message }); }
       return;
     case 'forgetKey':
@@ -337,6 +418,7 @@ async function handle(ws, m) {
         scheduleProbe();
         send(ws, { t: 'saved', ok: true, settings: true });
         broadcastAll(hostsMessage());
+        refreshGeo();
       } catch (e) { send(ws, { t: 'saved', ok: false, msg: e.message }); }
       return;
     case 'broadcast':
@@ -402,4 +484,5 @@ server.listen(PORT, BIND, () => {
   audit('net', `GRIDLINK ${VERSION} 启动`);
   scheduleProbe();
   try { if (config.load().probe.onStart) setTimeout(() => probeAll(), 300); } catch (e) { console.error(e.message); }
+  setTimeout(refreshGeo, 500);
 });
