@@ -1,0 +1,405 @@
+'use strict';
+// GRIDLINK 后台：只监听 127.0.0.1，浏览器页面通过 WebSocket 打开真实的 SSH 终端。
+// 一个页面可以同时开多个会话；页面关闭时它的会话全部断开。
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const net = require('net');
+const WebSocket = require('ws');
+const { StringDecoder } = require('string_decoder');
+const P = require('./lib/paths');
+const config = require('./lib/config');
+const known = require('./lib/known-hosts');
+const { connectChain, friendly, isNetworkError } = require('./lib/connect');
+const metrics = require('./lib/metrics');
+const audit = require('./lib/audit');
+const secrets = require('./lib/secrets');
+
+const VERSION = require('./package.json').version;
+const PORT = parseInt(process.env.PORT, 10) || 3200;
+const BIND = '127.0.0.1';
+const LAUNCHED = process.env.GRIDLINK_LAUNCHED === '1';
+const EXIT_TOKEN = process.env.GRIDLINK_EXIT_TOKEN || '';
+
+// 由启动器在后台启动时没有控制台窗口：日志写到 logs/server.log
+if (LAUNCHED) {
+  const out = fs.createWriteStream(path.join(P.LOGS, 'server.log'), { flags: 'a' });
+  const w = lvl => (...a) => out.write(`[${new Date().toISOString()}] ${lvl} ${a.map(x => (x && x.stack) || String(x)).join(' ')}\n`);
+  console.log = w('INFO'); console.warn = w('WARN'); console.error = w('ERROR');
+}
+process.on('uncaughtException', e => console.error('uncaughtException', e));
+process.on('unhandledRejection', e => console.error('unhandledRejection', e));
+
+const ALLOWED_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+
+/* ---------------- 静态文件 ---------------- */
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.json': 'application/json' };
+const VENDOR = {
+  '/vendor/xterm.js': 'node_modules/xterm/lib/xterm.js',
+  '/vendor/xterm.css': 'node_modules/xterm/css/xterm.css',
+  '/vendor/xterm-addon-fit.js': 'node_modules/xterm-addon-fit/lib/xterm-addon-fit.js',
+};
+function serveFile(res, file) {
+  fs.readFile(file, (e, buf) => {
+    if (e) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not found'); return; }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' });
+    res.end(buf);
+  });
+}
+const server = http.createServer((req, res) => {
+  // 只接受 127.0.0.1 / localhost 访问（防 DNS 重绑定）
+  if (!ALLOWED_HOSTS.has(String(req.headers.host || ''))) { res.writeHead(403); res.end(); return; }
+  let p;
+  try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { res.writeHead(400); res.end(); return; }
+  if (p === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('GridLink ' + VERSION); return; }
+  if (p === '/internal/shutdown' && req.method === 'POST') {
+    if (!EXIT_TOKEN || req.headers['x-gridlink-exit-token'] !== EXIT_TOKEN) { res.writeHead(403); res.end(); return; }
+    res.writeHead(200); res.end('bye');
+    shutdown('从开始菜单退出');
+    return;
+  }
+  if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
+  if (VENDOR[p]) { serveFile(res, path.join(P.APP, VENDOR[p])); return; }
+  const file = path.resolve(P.PUBLIC, '.' + (p === '/' ? '/index.html' : p));
+  if (!file.startsWith(P.PUBLIC + path.sep)) { res.writeHead(403); res.end(); return; }
+  serveFile(res, file);
+});
+
+/* ---------------- 状态 ---------------- */
+const clients = new Set();
+const status = new Map();     // 主机名 → { st: ok|down|via, rtt, msg, at }
+const collectors = new Map(); // 主机名 → 正在采集指标的会话
+let askSeq = 0;
+
+const send = (ws, m) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+const broadcastAll = m => { for (const ws of clients) send(ws, m); };
+audit.onEvent(ev => broadcastAll({ t: 'audit', ev }));
+const two = n => String(n).padStart(2, '0');
+const dur = ms => { const s = Math.floor(ms / 1000); return `${two(Math.floor(s / 3600))}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`; };
+const clampInt = (v, a, b, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.max(a, Math.min(b, n)) : d; };
+
+function hostsMessage() {
+  let c;
+  try { c = config.load(); } catch (e) { return { t: 'hosts', error: e.message, hosts: [], settings: null, status: {}, launched: LAUNCHED, version: VERSION }; }
+  return {
+    t: 'hosts',
+    hosts: config.hostsForBrowser(config.inventory(c)),
+    settings: config.settingsForBrowser(c),
+    status: Object.fromEntries(status),
+    launched: LAUNCHED,
+    version: VERSION,
+    dataDir: P.DATA,
+  };
+}
+
+/* ---------------- 连通性检测（TCP 连 SSH 端口，不登录） ---------------- */
+function tcpProbe(host, port, timeout = 4000) {
+  return new Promise(resolve => {
+    const t0 = process.hrtime.bigint();
+    const s = net.connect({ host, port });
+    let done = false;
+    const end = ok => { if (done) return; done = true; s.destroy(); resolve(ok ? Number(process.hrtime.bigint() - t0) / 1e6 : null); };
+    s.setTimeout(timeout, () => end(false));
+    s.once('connect', () => end(true));
+    s.once('error', () => end(false));
+  });
+}
+function setStatus(name, s) {
+  const prev = status.get(name);
+  const v = { ...s, at: Date.now() };
+  status.set(name, v);
+  broadcastAll({ t: 'status', name, s: v });
+  if (prev && prev.st !== v.st && (prev.st === 'down' || v.st === 'down')) {
+    audit(v.st === 'down' ? 'fail' : 'net', v.st === 'down' ? `${name} 变为不可达：${v.msg || '端口不通'}` : `${name} 恢复可达`);
+  }
+}
+let probing = false;
+async function probeAll(only) {
+  if (probing) return;
+  probing = true;
+  broadcastAll({ t: 'probing', on: true });
+  try {
+    const c = config.load();
+    const inv = config.inventory(c).filter(h => !only || h.name === only);
+    const queue = inv.filter(h => !h.jump);
+    const worker = async () => {
+      while (queue.length) {
+        const h = queue.shift();
+        const rtt = await tcpProbe(h.host, h.port);
+        setStatus(h.name, rtt == null ? { st: 'down', msg: `${h.host}:${h.port} 不通` } : { st: 'ok', rtt: Math.max(1, Math.round(rtt)) });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(12, queue.length) }, worker));
+    for (const h of inv.filter(x => x.jump)) {
+      const j = status.get(h.jump);
+      if (!status.has(h.name) || status.get(h.name).st !== 'ok') setStatus(h.name, { st: 'via', msg: `经跳板 ${h.jump}${j && j.st === 'down' ? '（跳板不通）' : ''}` });
+    }
+    if (!only) {
+      const ok = inv.filter(h => (status.get(h.name) || {}).st === 'ok').length;
+      audit('net', `连通性检测完成：可达 ${ok} / 共 ${inv.length}`);
+    }
+  } catch (e) {
+    console.error('probe', e);
+  } finally {
+    probing = false;
+    broadcastAll({ t: 'probing', on: false });
+  }
+}
+let probeTimer = null;
+function scheduleProbe() {
+  clearInterval(probeTimer);
+  try {
+    const c = config.load();
+    if (c.probe.intervalSec > 0) probeTimer = setInterval(() => probeAll(), Math.max(30, c.probe.intervalSec) * 1000);
+  } catch { /* 配置有误时不定时检测 */ }
+}
+
+/* ---------------- 实时指标 ---------------- */
+function startCollector(s) {
+  let mc;
+  try { mc = config.load().metrics; } catch { return; }
+  if (!mc.enabled || collectors.has(s.name) || !s.client) return;
+  collectors.set(s.name, s);
+  let prev = null, fails = 0;
+  const schedule = () => { s.mTimer = setTimeout(tick, Math.max(2, mc.intervalSec) * 1000); };
+  const fail = () => {
+    if (++fails >= 2) { collectors.delete(s.name); broadcastAll({ t: 'metrics', name: s.name, unsupported: true }); return; }
+    schedule();
+  };
+  function tick() {
+    if (s.closed || collectors.get(s.name) !== s) return;
+    try {
+      s.client.exec(metrics.SCRIPT, (err, stream) => {
+        if (err) return fail();
+        let out = '';
+        stream.on('data', d => { out += d; if (out.length > 65536) stream.close(); });
+        stream.stderr.on('data', () => {});
+        stream.on('close', () => {
+          const p = metrics.parse(out, prev);
+          if (!p) return fail();
+          fails = 0; prev = p.cur;
+          broadcastAll({ t: 'metrics', name: s.name, m: p.out });
+          schedule();
+        });
+      });
+    } catch { fail(); }
+  }
+  tick();
+}
+function stopCollector(s) {
+  clearTimeout(s.mTimer);
+  if (collectors.get(s.name) !== s) return;
+  collectors.delete(s.name);
+  for (const ws of clients) for (const o of ws.sessions.values()) {
+    if (o !== s && o.name === s.name && o.stream && !o.closed) { startCollector(o); return; }
+  }
+  broadcastAll({ t: 'metrics', name: s.name, stopped: true });
+}
+
+/* ---------------- 会话 ---------------- */
+function ask(ws, sid, kind, data) {
+  return new Promise(resolve => {
+    const qid = ++askSeq;
+    const timer = setTimeout(() => { ws.asks.delete(qid); send(ws, { t: 'askCancel', qid }); resolve(null); }, 180000);
+    ws.asks.set(qid, v => { clearTimeout(timer); ws.asks.delete(qid); resolve(v); });
+    send(ws, { t: 'ask', qid, sid, kind, ...data });
+  });
+}
+
+async function openSession(ws, m) {
+  const sid = String(m.sid);
+  let c, inv;
+  try { c = config.load(); inv = config.inventory(c); } catch (e) { send(ws, { t: 'state', sid, state: 'error', msg: e.message }); return; }
+  const target = inv.find(h => h.name === m.name);
+  if (!target) { send(ws, { t: 'state', sid, state: 'error', msg: `找不到服务器 ${m.name}，配置可能刚被修改` }); return; }
+  const s = { sid, name: target.name, cols: clampInt(m.cols, 20, 500, 80), rows: clampInt(m.rows, 5, 200, 24), rx: 0, tx: 0, closed: false, client: null, jumps: [], stream: null, t0: Date.now() };
+  ws.sessions.set(sid, s);
+  send(ws, { t: 'state', sid, state: 'connecting' });
+  const ui = {
+    ask: (kind, data) => ask(ws, sid, kind, data),
+    note: (text, ok) => { if (!s.closed) send(ws, { t: 'out', sid, d: `\x1b[${ok ? '32' : '90'}m${text}\x1b[0m\r\n` }); },
+    audit,
+    savePassword: async (h, pw) => {
+      try {
+        config.setPassword(h.name, await secrets.protect(pw));
+        audit('cfg', `已加密保存 ${h.name} 的密码，下次自动登录`);
+        ui.note(`✓ 已保存 ${h.name} 的密码（Windows 账户加密），下次自动登录`, true);
+        broadcastAll(hostsMessage());
+      } catch (e) { ui.note(`密码保存失败：${e.message}`); }
+    },
+  };
+  let r;
+  try {
+    r = await connectChain(target, spec => config.resolveJump(inv, spec, c), ui);
+  } catch (e) {
+    const msg = friendly(e);
+    if (!s.closed) {
+      send(ws, { t: 'out', sid, d: `\x1b[31m✕ ${msg}\x1b[0m\r\n` });
+      send(ws, { t: 'state', sid, state: 'error', msg });
+    }
+    audit('fail', `连接 ${target.name} 失败：${msg}`);
+    if (isNetworkError(e) && e.hop && inv.some(h => h.name === e.hop.name)) setStatus(e.hop.name, { st: 'down', msg });
+    ws.sessions.delete(sid);
+    return;
+  }
+  if (s.closed) { for (const x of [r.client, ...r.jumps]) { try { x.end(); } catch { /* */ } } return; }
+  s.client = r.client;
+  s.jumps = r.jumps;
+  r.client.on('close', () => closeSession(ws, s, '连接已断开'));
+  r.client.on('error', e => send(ws, { t: 'out', sid, d: `\r\n\x1b[31m${friendly(e)}\x1b[0m\r\n` }));
+  for (const j of r.jumps) j.on('close', () => closeSession(ws, s, '跳板机连接已断开'));
+  r.client.shell({ term: 'xterm-256color', cols: s.cols, rows: s.rows }, (err, stream) => {
+    if (err) {
+      const msg = '服务器不允许打开终端：' + err.message;
+      send(ws, { t: 'out', sid, d: `\x1b[31m✕ ${msg}\x1b[0m\r\n` });
+      audit('fail', `${target.name}：${msg}`);
+      closeSession(ws, s, msg);
+      return;
+    }
+    if (s.closed) { stream.close(); return; }
+    s.stream = stream;
+    const dec = new StringDecoder('utf8'), dec2 = new StringDecoder('utf8');
+    stream.on('data', d => { s.rx += d.length; send(ws, { t: 'out', sid, d: dec.write(d) }); });
+    stream.stderr.on('data', d => { s.rx += d.length; send(ws, { t: 'out', sid, d: dec2.write(d) }); });
+    stream.on('close', () => closeSession(ws, s, '会话已结束'));
+    const chain = r.hops.map(h => h.name);
+    const last = r.infos[r.infos.length - 1];
+    send(ws, { t: 'state', sid, state: 'connected', infos: r.infos, chain });
+    audit('conn', `连接 ${target.name}（${target.user}@${target.host}:${target.port}${chain.length > 1 ? '，经 ' + chain.slice(0, -1).join(' → ') : ''}）· ${last.auth || '无需认证'}`);
+    const st = status.get(target.name);
+    if (!st || st.st !== 'ok') setStatus(target.name, { st: 'ok', rtt: st && st.rtt });
+    broadcastAll(hostsMessage()); // 新信任的指纹要显示出来
+    startCollector(s);
+  });
+}
+
+function closeSession(ws, s, reason, silent) {
+  if (s.closed) return;
+  s.closed = true;
+  ws.sessions.delete(s.sid);
+  stopCollector(s);
+  try { if (s.stream) s.stream.close(); } catch { /* */ }
+  for (const x of [s.client, ...s.jumps]) { try { if (x) x.end(); } catch { /* */ } }
+  if (!silent) send(ws, { t: 'state', sid: s.sid, state: 'closed', msg: reason });
+  if (s.client) audit('conn', `断开 ${s.name} · ${reason} · 时长 ${dur(Date.now() - s.t0)}`);
+}
+
+async function handle(ws, m) {
+  const s = m.sid != null ? ws.sessions.get(String(m.sid)) : null;
+  switch (m.t) {
+    case 'open': return openSession(ws, m);
+    case 'in':
+      if (s && s.stream && typeof m.d === 'string') { s.stream.write(m.d); s.tx += Buffer.byteLength(m.d); }
+      return;
+    case 'resize':
+      if (!s) return;
+      s.cols = clampInt(m.cols, 20, 500, s.cols); s.rows = clampInt(m.rows, 5, 200, s.rows);
+      if (s.stream) { try { s.stream.setWindow(s.rows, s.cols, 0, 0); } catch { /* */ } }
+      return;
+    case 'close': if (s) closeSession(ws, s, '已关闭', true); return;
+    case 'answer': { const r = ws.asks.get(m.qid); if (r) r(m.value); return; }
+    case 'probe': probeAll(m.name || null); return;
+    case 'reload': send(ws, hostsMessage()); return;
+    case 'saveHost':
+      try {
+        const input = { ...(m.host || {}) };
+        if (input.password) input.passwordEnc = await secrets.protect(String(input.password));
+        delete input.password; // 不落明文
+        const h = config.saveHost(input, m.old || null);
+        audit('cfg', m.old ? `修改服务器 ${m.old === h.name ? h.name : m.old + ' → ' + h.name}` : `添加服务器 ${h.name}（${h.host}:${h.port}）`);
+        if (m.old && m.old !== h.name) status.delete(m.old);
+        send(ws, { t: 'saved', ok: true, name: h.name });
+        broadcastAll(hostsMessage());
+        probeAll(h.name);
+      } catch (e) { send(ws, { t: 'saved', ok: false, msg: e.message }); }
+      return;
+    case 'deleteHost':
+      try {
+        config.deleteHost(m.name);
+        status.delete(m.name);
+        audit('cfg', `删除服务器 ${m.name}`);
+        send(ws, { t: 'saved', ok: true, deleted: m.name });
+        broadcastAll(hostsMessage());
+      } catch (e) { send(ws, { t: 'saved', ok: false, msg: e.message }); }
+      return;
+    case 'forgetKey':
+      try {
+        const h = config.inventory(config.load()).find(x => x.name === m.name);
+        if (h && known.forget(h.host, h.port)) audit('key', `删除 ${h.name} 已信任的主机指纹，下次连接会重新确认`);
+        broadcastAll(hostsMessage());
+      } catch (e) { send(ws, { t: 'saved', ok: false, msg: e.message }); }
+      return;
+    case 'saveSettings':
+      try {
+        config.saveSettings(m.settings || {});
+        audit('cfg', '修改设置');
+        scheduleProbe();
+        send(ws, { t: 'saved', ok: true, settings: true });
+        broadcastAll(hostsMessage());
+      } catch (e) { send(ws, { t: 'saved', ok: false, msg: e.message }); }
+      return;
+    case 'broadcast':
+      audit('cast', m.on ? `开启广播输入：${(m.names || []).join(', ')}` : '关闭广播输入');
+      return;
+    case 'quit':
+      if (LAUNCHED) shutdown('在页面里退出');
+      return;
+    default:
+  }
+}
+
+const wss = new WebSocket.Server({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+server.on('upgrade', (req, sock, head) => {
+  let p = '';
+  try { p = new URL(req.url, 'http://x').pathname; } catch { /* */ }
+  if (p !== '/ws' || !ALLOWED_HOSTS.has(String(req.headers.host || '')) || !ALLOWED_ORIGINS.has(String(req.headers.origin || ''))) { sock.destroy(); return; }
+  wss.handleUpgrade(req, sock, head, ws => wss.emit('connection', ws, req));
+});
+wss.on('connection', ws => {
+  clients.add(ws);
+  ws.sessions = new Map();
+  ws.asks = new Map();
+  send(ws, hostsMessage());
+  send(ws, { t: 'auditHistory', list: audit.recent() });
+  const traffic = setInterval(() => {
+    const list = [];
+    for (const s of ws.sessions.values()) { list.push({ sid: s.sid, name: s.name, rx: s.rx, tx: s.tx }); s.rx = 0; s.tx = 0; }
+    if (list.length) send(ws, { t: 'traffic', list });
+  }, 1000);
+  ws.on('message', raw => {
+    let m;
+    try { m = JSON.parse(raw.toString()); } catch { return; }
+    handle(ws, m).catch(e => console.error('handle', e));
+  });
+  ws.on('close', () => {
+    clearInterval(traffic);
+    clients.delete(ws);
+    for (const s of [...ws.sessions.values()]) closeSession(ws, s, '页面已关闭', true);
+    for (const r of [...ws.asks.values()]) r(null);
+  });
+});
+
+let stopping = false;
+function shutdown(reason) {
+  if (stopping) return;
+  stopping = true;
+  audit('conn', `GRIDLINK 退出（${reason}）`);
+  for (const ws of clients) { for (const s of [...ws.sessions.values()]) closeSession(ws, s, '程序退出'); try { ws.close(1001, 'bye'); } catch { /* */ } }
+  server.close();
+  setTimeout(() => process.exit(0), 400);
+}
+process.on('SIGINT', () => shutdown('Ctrl+C'));
+
+server.on('error', e => {
+  if (e.code === 'EADDRINUSE') console.error(`端口 ${PORT} 已被占用：GRIDLINK 可能已经在运行，直接打开 http://127.0.0.1:${PORT}`);
+  else console.error(e);
+  process.exit(1);
+});
+server.listen(PORT, BIND, () => {
+  console.log(`GRIDLINK ${VERSION} 已启动：http://127.0.0.1:${PORT}`);
+  console.log(`配置文件：${P.CONFIG}`);
+  audit('net', `GRIDLINK ${VERSION} 启动`);
+  scheduleProbe();
+  try { if (config.load().probe.onStart) setTimeout(() => probeAll(), 300); } catch (e) { console.error(e.message); }
+});

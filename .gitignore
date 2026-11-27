@@ -1,0 +1,13 @@
+# 用户数据（含服务器地址、可能含密码）
+config.json
+known_hosts.json
+logs/
+service.lock
+*.tmp
+# 演示服务器自动生成的私钥
+demo/demo-hostkey
+# 构建产物
+dist/
+# 依赖：已从 ssh-quick 复制；换电脑时复制 node_modules 或执行 npm install
+node_modules/
+secret.key

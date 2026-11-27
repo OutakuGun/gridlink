@@ -1,0 +1,861 @@
+// GRIDLINK 页面逻辑：WebSocket 连接本机后台，xterm.js 显示真实终端。
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const two = n => String(n).padStart(2, '0');
+  const hms = d => `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  const dur = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return `${two(Math.floor(s / 3600))}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`; };
+  const fmtBytes = b => b < 1024 ? `${Math.round(b)} B/s` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB/s` : `${(b / 1048576).toFixed(2)} MB/s`;
+  const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('gl_' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem('gl_' + k, JSON.stringify(v)); } catch { /* */ } },
+  };
+
+  const S = {
+    hosts: [], byName: {}, settings: null, status: {}, launched: false, dataDir: '', cfgError: '',
+    sessions: [], active: null, selected: store.get('selected', null),
+    metrics: {}, traffic: {}, thru: Array(40).fill(0),
+    broadcast: false, font: store.get('font', 13), filterTxt: '', filterSt: 'all',
+    connected: false, probing: false, asks: [], lastProbe: null,
+  };
+  let ws = null, sidSeq = 0;
+  const wsSend = m => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
+
+  const THEME = {
+    background: '#02060a', foreground: '#c8f2dc', cursor: '#3cff8e', cursorAccent: '#02060a',
+    selectionBackground: 'rgba(30,227,255,.35)',
+    black: '#0b1620', red: '#ff3f6c', green: '#3cff8e', yellow: '#ffbf3c', blue: '#3d9bff', magenta: '#c77dff', cyan: '#1ee3ff', white: '#cde8f0',
+    brightBlack: '#5f8796', brightRed: '#ff7a98', brightGreen: '#8affbd', brightYellow: '#ffd98a', brightBlue: '#7cbcff', brightMagenta: '#dcaaff', brightCyan: '#8af1ff', brightWhite: '#ffffff',
+  };
+
+  /* ================= WebSocket ================= */
+  function connectWs() {
+    ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.onopen = () => { S.connected = true; $('offline').hidden = true; };
+    ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } onMsg(m); };
+    ws.onclose = () => {
+      S.connected = false;
+      $('offline').hidden = false;
+      for (const s of S.sessions) if (s.state === 'connected' || s.state === 'connecting') setState(s, 'closed', '与后台服务的连接断开了');
+      while (S.asks.length) S.asks.shift();
+      closeDlg();
+      setTimeout(connectWs, 2000);
+    };
+  }
+
+  function onMsg(m) {
+    switch (m.t) {
+      case 'hosts': {
+        S.hosts = m.hosts || []; S.byName = Object.fromEntries(S.hosts.map(h => [h.name, h]));
+        if (m.settings) S.settings = m.settings;
+        S.status = { ...S.status, ...(m.status || {}) };
+        S.launched = !!m.launched; S.dataDir = m.dataDir || ''; S.cfgError = m.error || '';
+        $('quitBtn').hidden = !S.launched;
+        $('sub').textContent = `SSH 管理平台 · v${m.version || ''}`;
+        if (!S.selected || !S.byName[S.selected]) S.selected = S.hosts[0] ? S.hosts[0].name : null;
+        fillDatalists();
+        renderAll();
+        break;
+      }
+      case 'status': S.status[m.name] = m.s; S.lastProbe = new Date(); renderHosts(); renderIntel(); updateGlobe(); updateKpis(); break;
+      case 'probing': S.probing = m.on; $('probeBtn').textContent = m.on ? '检测中…' : '检测连通性'; $('probeBtn').disabled = m.on; break;
+      case 'out': { const s = bySid(m.sid); if (s) { s.term.write(m.d); if (s !== S.active && !s.unread) { s.unread = true; renderTabs(); } } break; }
+      case 'state': { const s = bySid(m.sid); if (s) setState(s, m.state, m.msg, m); break; }
+      case 'ask': S.asks.push(m); if (S.asks.length === 1) showAsk(); break;
+      case 'askCancel': { const i = S.asks.findIndex(a => a.qid === m.qid); if (i === 0) { S.asks.shift(); closeDlg(); showAsk(); } else if (i > 0) S.asks.splice(i, 1); break; }
+      case 'metrics': onMetrics(m); break;
+      case 'traffic': {
+        let tot = 0; const per = {};
+        for (const x of m.list) { const s = bySid(x.sid); if (s) { s.rx = x.rx; s.tx = x.tx; } tot += x.rx + x.tx; per[x.name] = (per[x.name] || 0) + x.rx + x.tx; }
+        S.traffic = per; S.thru.push(tot); S.thru.shift();
+        updateKpis(); updateGlobe();
+        break;
+      }
+      case 'audit': addAudit(m.ev, true); break;
+      case 'auditHistory': $('audit').innerHTML = ''; m.list.forEach(ev => addAudit(ev, false)); break;
+      case 'saved': onSaved(m); break;
+      default:
+    }
+  }
+
+  /* ================= 状态计算 ================= */
+  const bySid = sid => S.sessions.find(s => s.sid === sid);
+  function hostState(name) {
+    if (S.sessions.some(s => s.name === name && s.state === 'connected')) return 'live';
+    if (S.sessions.some(s => s.name === name && s.state === 'connecting')) return 'connecting';
+    const st = S.status[name];
+    return st ? st.st : 'unknown';
+  }
+  const STATE_LABEL = { live: '已连接', connecting: '连接中', ok: '可达', down: '不通', via: '经跳板', unknown: '未检测' };
+
+  /* ================= 主机清单 ================= */
+  function renderHosts() {
+    const list = $('hlist');
+    if (S.cfgError) { list.innerHTML = `<div class="cfgerr">${esc(S.cfgError)}<br>请修正 config.json 后点「重新载入」。</div>`; return; }
+    if (!S.hosts.length) {
+      list.innerHTML = `<div class="hempty">还没有服务器。<br>点上面的 <b class="c">＋ 添加</b> 填写地址和用户名；<br>已经在用 <code>~/.ssh/config</code> 的话，打开设置里的导入选项即可自动显示。<br><button class="btn pri" type="button" data-act="add">＋ 添加第一台服务器</button></div>`;
+      return;
+    }
+    const q = S.filterTxt;
+    const groups = {};
+    for (const h of S.hosts) {
+      const st = hostState(h.name);
+      if (q && !`${h.name} ${h.host} ${h.user} ${h.group} ${h.note}`.toLowerCase().includes(q)) continue;
+      if (S.filterSt === 'ok' && !['ok', 'live'].includes(st)) continue;
+      if (S.filterSt === 'down' && st !== 'down') continue;
+      if (S.filterSt === 'live' && st !== 'live') continue;
+      (groups[h.group] = groups[h.group] || []).push([h, st]);
+    }
+    let html = '';
+    for (const g of Object.keys(groups)) {
+      const arr = groups[g];
+      html += `<div class="grp"><span>${esc(g)}</span><span>${arr.filter(x => ['ok', 'live'].includes(x[1])).length}/${arr.length}</span></div>`;
+      for (const [h, st] of arr) {
+        const s = S.status[h.name];
+        const rt = st === 'live' ? (s && s.rtt ? s.rtt + ' ms' : '在线') : st === 'ok' ? (s && s.rtt ? s.rtt + ' ms' : '可达') : STATE_LABEL[st];
+        const n = S.sessions.filter(x => x.name === h.name && x.state === 'connected').length;
+        html += `<div class="hi st-${st}${h.name === S.selected ? ' sel' : ''}" data-name="${esc(h.name)}" role="button" tabindex="0" title="${esc(h.note || '')}">
+          <i class="dot"></i>
+          <div class="hn"><b>${esc(h.name)}</b><small>${esc(h.user)}@${esc(h.host)}${h.port !== 22 ? ':' + h.port : ''}${h.jump ? ' ⇠ ' + esc(h.jump) : ''}</small></div>
+          <div class="hm">${n ? `<span class="ssh-on">SSH${n > 1 ? '×' + n : ''}</span>` : ''}<span class="rtt">${esc(rt)}</span><button class="edit" type="button" data-edit="${esc(h.name)}" title="编辑" aria-label="编辑 ${esc(h.name)}">✎</button></div>
+        </div>`;
+      }
+    }
+    list.innerHTML = html || '<div class="hempty">没有符合筛选条件的服务器。</div>';
+  }
+  $('hlist').addEventListener('click', e => {
+    if (e.target.closest('[data-act="add"]')) return openForm(null);
+    const ed = e.target.closest('[data-edit]'); if (ed) { e.stopPropagation(); return openForm(ed.dataset.edit); }
+    const el = e.target.closest('.hi'); if (el) select(el.dataset.name);
+  });
+  $('hlist').addEventListener('dblclick', e => { if (e.target.closest('[data-edit]')) return; const el = e.target.closest('.hi'); if (el) openSession(el.dataset.name); });
+  $('hlist').addEventListener('keydown', e => {
+    const el = e.target.closest('.hi'); if (!el) return;
+    if (e.key === 'Enter') { e.preventDefault(); openSession(el.dataset.name); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const all = [...$('hlist').querySelectorAll('.hi')], i = all.indexOf(el);
+      const n = all[Math.max(0, Math.min(all.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+      select(n.dataset.name, true);
+      const again = $('hlist').querySelector(`.hi[data-name="${CSS.escape(n.dataset.name)}"]`); if (again) again.focus();
+    }
+  });
+  $('hostFilter').addEventListener('input', e => { S.filterTxt = e.target.value.trim().toLowerCase(); renderHosts(); });
+  $('chips').addEventListener('click', e => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    S.filterSt = b.dataset.f;
+    $('chips').querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', String(c === b)));
+    renderHosts();
+  });
+  $('addBtn').onclick = () => openForm(null);
+  $('probeBtn').onclick = () => wsSend({ t: 'probe' });
+  $('reloadBtn').onclick = () => { wsSend({ t: 'reload' }); toast('已重新载入配置'); };
+
+  function select(name, keepFocus) {
+    if (!S.byName[name]) return;
+    S.selected = name; store.set('selected', name);
+    renderHosts(); renderIntel(); updateGlobe();
+    if (globe) globe.focus(name);
+    if (!keepFocus) { const el = $('hlist').querySelector(`.hi[data-name="${CSS.escape(name)}"]`); if (el) el.scrollIntoView({ block: 'nearest' }); }
+  }
+
+  /* ================= 主机情报 ================= */
+  function sshCommand(h) {
+    const parts = ['ssh'];
+    if (h.port !== 22) parts.push('-p', h.port);
+    if (h.key) parts.push('-i', `"${h.key}"`);
+    if (h.jump) { const j = S.byName[h.jump]; parts.push('-J', j ? `${j.user}@${j.host}${j.port !== 22 ? ':' + j.port : ''}` : h.jump); }
+    parts.push(`${h.user}@${h.host}`);
+    return parts.join(' ');
+  }
+  function chainNames(h) {
+    const out = [h.name]; let cur = h, guard = 0;
+    while (cur && cur.jump && guard++ < 5) { out.unshift(cur.jump); cur = S.byName[cur.jump]; if (cur && out.indexOf(cur.name) !== 0) break; }
+    return out;
+  }
+  function renderIntel() {
+    const el = $('intel');
+    const h = S.byName[S.selected];
+    if (!h) { el.innerHTML = '<p class="nomet">在左侧选择一台服务器，这里会显示它的连接链路、安全信息和实时指标。</p>'; return; }
+    const st = hostState(h.name);
+    const sess = S.sessions.filter(s => s.name === h.name);
+    const live = sess.find(s => s.state === 'connected');
+    const info = live && live.info ? live.info[live.info.length - 1] : null;
+    const status = S.status[h.name];
+    const mt = S.metrics[h.name];
+    const metricsOff = S.settings && S.settings.metrics && !S.settings.metrics.enabled;
+    let metHtml;
+    if (mt && mt.data && live) {
+      const d = mt.data;
+      metHtml = `<div class="mets">
+        <div class="met"><span class="ml">CPU</span><b id="mv-cpu">${d.cpu != null ? Math.round(d.cpu) + '%' : '…'}</b><canvas data-k="cpu"></canvas></div>
+        <div class="met"><span class="ml">内存</span><b id="mv-mem">${d.mem != null ? Math.round(d.mem) + '%' : '—'}</b><canvas data-k="mem"></canvas></div>
+        <div class="met"><span class="ml">入站</span><b id="mv-rx">${d.rx != null ? d.rx.toFixed(1) + ' Mb/s' : '…'}</b><canvas data-k="rx"></canvas></div>
+        <div class="met"><span class="ml">出站</span><b id="mv-tx">${d.tx != null ? d.tx.toFixed(1) + ' Mb/s' : '…'}</b><canvas data-k="tx"></canvas></div>
+      </div><div class="metx" id="metx">${metaLine(d)}</div>`;
+    } else if (mt && mt.unsupported && live) {
+      metHtml = '<p class="nomet">这台服务器读不到实时指标（不是 Linux，或不允许执行命令）。终端照常可用。</p>';
+    } else if (metricsOff) {
+      metHtml = '<p class="nomet">实时指标已在设置里关闭。</p>';
+    } else {
+      metHtml = `<p class="nomet">${live ? '正在读取实时指标…' : '连接后自动显示 CPU、内存和网络流量（只读取 /proc，不安装任何东西）。'}</p>`;
+    }
+    // 链路
+    const names = chainNames(h);
+    let chain = `<span class="node me">我 · ${esc(S.settings ? S.settings.me.name : '本机')}</span>`;
+    names.forEach((n, i) => {
+      const hs = hostState(n), s2 = S.status[n];
+      const bad = hs === 'down';
+      const isLast = i === names.length - 1;
+      const lbl = bad ? '✕' : s2 && s2.rtt && !S.byName[n]?.jump ? s2.rtt + 'ms' : '';
+      chain += `<span class="link${bad ? ' bad' : hs === 'live' || (live && !isLast) ? '' : ' idle'}"><span>${lbl}</span></span><span class="node ${bad ? 'bad' : isLast ? 'tg' : ''}">${esc(n)}</span>`;
+    });
+    const authCfg = h.key ? `私钥 ${h.key}` : h.agent ? 'ssh-agent' : h.hasPassword ? (h.plainPassword ? '已保存的密码（旧版明文，重新保存一次即可加密）' : '已保存的密码（加密），自动登录') : '默认密钥，不行再询问密码';
+    el.innerHTML = `
+      <div class="ih">
+        <div class="ihn"><b>${esc(h.name)}</b><span class="pill ${st}">${STATE_LABEL[st]}</span></div>
+        <div class="ihm">${esc(h.user)}@${esc(h.host)}:${h.port} · ${esc(h.group)} · ${esc(h.city || '位置未设置')}${h.source === 'ssh-config' ? ' · 来自 ~/.ssh/config' : ''}
+          ${status && status.st === 'down' ? `<br><span class="r">${esc(status.msg || '不通')}</span>` : ''}${h.note ? `<br>${esc(h.note)}` : ''}</div>
+      </div>
+      ${metHtml}
+      <div class="blk"><h3>连接链路</h3><div class="chain">${chain}</div></div>
+      <div class="blk"><h3>安全</h3><dl class="kv">
+        <dt>认证配置</dt><dd>${esc(authCfg)}</dd>
+        ${info ? `<dt>本次认证</dt><dd class="ok">${esc(info.auth || '—')}</dd><dt>密钥交换</dt><dd>${esc(info.kex || '—')}</dd><dt>加密算法</dt><dd>${esc(info.cipher || '—')}</dd>` : ''}
+        <dt>主机指纹</dt>${h.fp ? `<dd class="ok">${esc(h.fp)}<button class="btn sm mini" type="button" id="forgetFp" title="下次连接时重新确认指纹">忘记</button></dd>` : '<dd class="warn">尚未信任（第一次连接时确认）</dd>'}
+      </dl></div>
+      <div class="acts">
+        <button class="btn pri" type="button" id="aConn">${sess.length ? '再开一个终端' : 'SSH 连接'}</button>
+        ${!h.jump ? '<button class="btn" type="button" id="aProbe">检测</button>' : ''}
+        <button class="btn" type="button" id="aCopy" title="${esc(sshCommand(h))}">复制 ssh 命令</button>
+        <button class="btn" type="button" id="aEdit">编辑</button>
+      </div>`;
+    $('aConn').onclick = () => openSession(h.name);
+    if ($('aProbe')) $('aProbe').onclick = () => { wsSend({ t: 'probe', name: h.name }); toast(`正在检测 ${h.name}…`); };
+    $('aCopy').onclick = () => copyText(sshCommand(h), '已复制：' + sshCommand(h));
+    $('aEdit').onclick = () => openForm(h.name);
+    if ($('forgetFp')) $('forgetFp').onclick = async () => {
+      if (await confirmDlg('忘记主机指纹？', `下次连接 ${h.name} 时会重新显示指纹让你确认。服务器重装后可以这样做。`, '忘记')) wsSend({ t: 'forgetKey', name: h.name });
+    };
+    drawIntelSparks();
+  }
+  function metaLine(d) {
+    const up = d.uptime ? `已运行 ${Math.floor(d.uptime / 86400)} 天 ${Math.floor(d.uptime % 86400 / 3600)} 小时` : '';
+    return [d.load != null ? `负载 ${d.load.toFixed(2)}` : '', d.cores ? `${d.cores} 核` : '', d.memTotalGiB ? `内存 ${d.memTotalGiB.toFixed(1)} GiB` : '', up].filter(Boolean).join(' · ');
+  }
+  function onMetrics(m) {
+    const cur = S.metrics[m.name] || (S.metrics[m.name] = { cpu: Array(40).fill(0), mem: Array(40).fill(0), rx: Array(40).fill(0), tx: Array(40).fill(0), data: null });
+    if (m.unsupported) { cur.unsupported = true; cur.data = null; }
+    else if (m.stopped) { delete S.metrics[m.name]; }
+    else {
+      cur.unsupported = false;
+      const first = !cur.data;
+      cur.data = m.m;
+      for (const k of ['cpu', 'mem', 'rx', 'tx']) if (m.m[k] != null) { cur[k].push(m.m[k]); cur[k].shift(); }
+      if (m.name === S.selected) {
+        if (first || !$('mv-cpu')) { renderIntel(); return; }
+        const d = m.m;
+        $('mv-cpu').textContent = d.cpu != null ? Math.round(d.cpu) + '%' : '…';
+        $('mv-mem').textContent = d.mem != null ? Math.round(d.mem) + '%' : '—';
+        $('mv-rx').textContent = d.rx != null ? d.rx.toFixed(1) + ' Mb/s' : '…';
+        $('mv-tx').textContent = d.tx != null ? d.tx.toFixed(1) + ' Mb/s' : '…';
+        $('metx').textContent = metaLine(d);
+        drawIntelSparks();
+      }
+      return;
+    }
+    if (m.name === S.selected) renderIntel();
+  }
+  function drawIntelSparks() {
+    const mt = S.metrics[S.selected]; if (!mt) return;
+    const col = { cpu: '#1ee3ff', mem: '#1ee3ff', rx: '#3cff8e', tx: '#3cff8e' };
+    document.querySelectorAll('.met canvas').forEach(cv => { const k = cv.dataset.k; spark(cv, mt[k], col[k], k === 'cpu' || k === 'mem' ? 100 : 0); });
+  }
+  function spark(cv, data, color, max) {
+    const dpr = Math.min(devicePixelRatio || 1, 2), w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) return;
+    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+    const mx = max || Math.max(1e-6, ...data) * 1.15;
+    c.strokeStyle = 'rgba(30,227,255,.08)'; c.lineWidth = 1;
+    for (let i = 1; i < 3; i++) { const y = Math.round(h * i / 3) + .5; c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
+    const xs = i => i / (data.length - 1) * (w - 3), ys = v => h - 2 - (v / mx) * (h - 4);
+    const path = new Path2D(); data.forEach((v, i) => (i ? path.lineTo(xs(i), ys(v)) : path.moveTo(xs(i), ys(v))));
+    const fill = new Path2D(path); fill.lineTo(xs(data.length - 1), h); fill.lineTo(0, h); fill.closePath();
+    const gr = c.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, color + '55'); gr.addColorStop(1, color + '00');
+    c.fillStyle = gr; c.fill(fill); c.strokeStyle = color; c.lineWidth = 1.3; c.stroke(path);
+    c.fillStyle = color; c.beginPath(); c.arc(xs(data.length - 1), ys(data[data.length - 1]), 2.2, 0, Math.PI * 2); c.fill();
+  }
+
+  /* ================= 终端会话 ================= */
+  const panes = $('panes');
+  function openSession(name) {
+    const h = S.byName[name]; if (!h) return;
+    if (!S.connected) { toast('后台服务未连接', true); return; }
+    const sid = 's' + (++sidSeq) + '-' + Date.now().toString(36);
+    const pane = document.createElement('div'); pane.className = 'pane'; pane.hidden = true; panes.appendChild(pane);
+    const term = new window.Terminal({
+      fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei", monospace', fontSize: S.font, lineHeight: 1.12,
+      cursorBlink: true, cursorStyle: 'block', theme: THEME, scrollback: 8000, allowTransparency: true,
+      rightClickSelectsWord: false, macOptionIsMeta: true,
+    });
+    const fit = new window.FitAddon.FitAddon();
+    term.loadAddon(fit); term.open(pane);
+    const s = { sid, name, term, fit, pane, state: 'connecting', t0: Date.now(), info: null, chain: null, unread: false, rx: 0, tx: 0 };
+    term.onData(d => input(s, d));
+    term.onResize(({ cols, rows }) => wsSend({ t: 'resize', sid: s.sid, cols, rows }));
+    term.attachCustomKeyEventHandler(e => keyHandler(s, e));
+    pane.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      const sel = term.getSelection();
+      if (sel) { copyText(sel, '已复制'); term.clearSelection(); } else pasteInto(s);
+    });
+    S.sessions.push(s);
+    activate(s);
+    term.write(`\x1b[36m▶ GRIDLINK · ${h.name}\x1b[0m\r\n`);
+    wsSend({ t: 'open', sid, name, cols: term.cols, rows: term.rows });
+    renderHosts(); updateGlobe(); updateKpis();
+  }
+  function reconnect(s) {
+    if (!S.byName[s.name]) { toast(`配置里已经没有 ${s.name} 了`, true); return; }
+    if (!S.connected) { toast('后台服务未连接', true); return; }
+    s.sid = 's' + (++sidSeq) + '-' + Date.now().toString(36);
+    s.state = 'connecting'; s.t0 = Date.now(); s.info = null;
+    s.term.write('\r\n\x1b[36m▶ 重新连接…\x1b[0m\r\n');
+    wsSend({ t: 'open', sid: s.sid, name: s.name, cols: s.term.cols, rows: s.term.rows });
+    renderTabs(); renderHosts(); updateGlobe();
+  }
+  function input(s, d) {
+    if (s.state === 'closed' || s.state === 'error') { if (d === '\r') reconnect(s); return; }
+    if (s.state !== 'connected') return;
+    if (S.broadcast) { for (const x of S.sessions) if (x.state === 'connected') wsSend({ t: 'in', sid: x.sid, d }); }
+    else wsSend({ t: 'in', sid: s.sid, d });
+  }
+  function keyHandler(s, e) {
+    if (e.type !== 'keydown') return true;
+    if (e.ctrlKey && e.shiftKey && e.code === 'KeyC') { const sel = s.term.getSelection(); if (sel) copyText(sel, '已复制'); return false; }
+    if (e.ctrlKey && e.shiftKey && e.code === 'KeyV') { pasteInto(s); return false; }
+    if (e.ctrlKey && e.shiftKey && e.code === 'KeyK') { openPalette(); return false; }
+    return true;
+  }
+  function pasteInto(s) {
+    if (!navigator.clipboard || !navigator.clipboard.readText) { toast('浏览器不支持读取剪贴板，请用 Ctrl+Shift+V', true); return; }
+    navigator.clipboard.readText().then(t => { if (t) s.term.paste(t); }, () => toast('浏览器没有允许读取剪贴板（地址栏左侧可以开启权限）', true));
+  }
+  function setState(s, state, msg, m) {
+    const prev = s.state;
+    s.state = state;
+    if (state === 'connected') {
+      s.info = m.infos; s.chain = m.chain; s.t0 = Date.now();
+      if (s === S.active) { glitch(); s.term.focus(); }
+    } else if (state === 'closed' || state === 'error') {
+      if (prev !== 'closed' && prev !== 'error') s.term.write(`\r\n\x1b[33m■ ${msg || '连接已断开'} · 按 Enter 重新连接，或双击标签\x1b[0m\r\n`);
+      // 取消这个会话还在等待的询问
+      if (S.asks.length && S.asks[0].sid === s.sid) { S.asks.shift(); closeDlg(); showAsk(); }
+      S.asks = S.asks.filter(a => a.sid !== s.sid);
+    }
+    renderTabs(); renderHosts(); updateKpis(); updateGlobe(); updateBcBar();
+    if (s.name === S.selected) renderIntel();
+  }
+  function closeTab(s) {
+    if (s.state === 'connected' || s.state === 'connecting') wsSend({ t: 'close', sid: s.sid });
+    if (S.asks.some(a => a.sid === s.sid)) {
+      for (const a of S.asks.filter(a => a.sid === s.sid)) wsSend({ t: 'answer', qid: a.qid, value: null });
+      const wasFirst = S.asks[0] && S.asks[0].sid === s.sid;
+      S.asks = S.asks.filter(a => a.sid !== s.sid);
+      if (wasFirst) { closeDlg(); showAsk(); }
+    }
+    const i = S.sessions.indexOf(s);
+    S.sessions.splice(i, 1);
+    s.term.dispose(); s.pane.remove();
+    if (S.active === s) { S.active = null; const n = S.sessions[Math.max(0, i - 1)]; if (n) activate(n); }
+    renderTabs(); renderHosts(); updateKpis(); updateGlobe(); updateBcBar();
+    if (s.name === S.selected) renderIntel();
+  }
+  function activate(s) {
+    S.active = s; s.unread = false;
+    for (const x of S.sessions) x.pane.hidden = x !== s;
+    renderTabs();
+    requestAnimationFrame(() => { try { s.fit.fit(); } catch { /* */ } s.term.focus(); });
+    if (S.selected !== s.name) select(s.name, true);
+  }
+  function renderTabs() {
+    $('empty').hidden = S.sessions.length > 0;
+    $('tabs').innerHTML = S.sessions.map(s => `<div class="tab st-${s.state === 'connected' ? 'live' : s.state}${s === S.active ? ' on' : ''}" role="tab" aria-selected="${s === S.active}" data-sid="${s.sid}" tabindex="0" title="${s.state === 'closed' || s.state === 'error' ? '双击重新连接' : esc(s.name)}">
+        <i class="dot"></i>${esc(s.name)}${s.unread && s !== S.active ? '<i class="unread" title="有新输出"></i>' : ''}
+        <button class="x" type="button" data-close="${s.sid}" aria-label="关闭 ${esc(s.name)}">×</button></div>`).join('') +
+      `<button class="tab add" type="button" id="tabAdd" title="打开命令面板（Ctrl+Shift+K）">＋ 新会话</button>`;
+    $('tabAdd').onclick = () => openPalette();
+    const s = S.active;
+    if (s) {
+      const names = s.chain || chainNames(S.byName[s.name] || { name: s.name });
+      $('tpath').innerHTML = `<b>我</b> ${names.map((n, i) => `<span class="hop">──▶</span> ${i === names.length - 1 ? `<b>${esc(n)}</b>` : esc(n)}`).join(' ')}` +
+        (s.state === 'connected' && s.info ? ` · ${esc(s.info[s.info.length - 1].auth || '')}` : s.state === 'connecting' ? ' · 连接中…' : s.state === 'connected' ? '' : ' · 已断开');
+    } else $('tpath').textContent = '未连接';
+    updateTimer();
+  }
+  $('tabs').addEventListener('click', e => {
+    const x = e.target.closest('[data-close]'); if (x) { const s = bySid(x.dataset.close); if (s) closeTab(s); return; }
+    const t = e.target.closest('.tab[data-sid]'); if (t) { const s = bySid(t.dataset.sid); if (s) activate(s); }
+  });
+  $('tabs').addEventListener('dblclick', e => {
+    const t = e.target.closest('.tab[data-sid]'); if (!t) return;
+    const s = bySid(t.dataset.sid); if (s && (s.state === 'closed' || s.state === 'error')) reconnect(s);
+  });
+  $('tabs').addEventListener('auxclick', e => { if (e.button !== 1) return; const t = e.target.closest('.tab[data-sid]'); if (t) { const s = bySid(t.dataset.sid); if (s) closeTab(s); } });
+  $('tabs').addEventListener('keydown', e => { const t = e.target.closest('.tab[data-sid]'); if (t && e.key === 'Enter') { const s = bySid(t.dataset.sid); if (s) activate(s); } });
+  new ResizeObserver(() => { if (S.active) { try { S.active.fit.fit(); } catch { /* */ } } }).observe(panes);
+
+  function updateTimer() {
+    const s = S.active, el = $('timer');
+    if (s && s.state === 'connected') { el.hidden = false; el.textContent = dur(Date.now() - s.t0); } else el.hidden = true;
+  }
+  function glitch() { if (RM) return; const tb = $('tbody'); tb.classList.remove('glitch'); void tb.offsetWidth; tb.classList.add('glitch'); }
+  function setFont(n) {
+    S.font = Math.max(10, Math.min(24, n)); store.set('font', S.font);
+    for (const s of S.sessions) { s.term.options.fontSize = S.font; }
+    if (S.active) try { S.active.fit.fit(); } catch { /* */ }
+  }
+  $('fontDown').onclick = () => setFont(S.font - 1);
+  $('fontUp').onclick = () => setFont(S.font + 1);
+
+  /* ---- 广播 ---- */
+  function setBroadcast(on) {
+    const live = S.sessions.filter(s => s.state === 'connected');
+    if (on && live.length < 2) { toast('至少要有 2 个已连接的会话才能广播', true); return; }
+    S.broadcast = on;
+    $('bcBtn').setAttribute('aria-pressed', String(on));
+    wsSend({ t: 'broadcast', on, names: live.map(s => s.name) });
+    updateBcBar();
+    toast(on ? `广播已开启：键盘输入会同时发到 ${live.length} 个会话` : '广播已关闭');
+    if (S.active) S.active.term.focus();
+  }
+  function updateBcBar() {
+    const live = S.sessions.filter(s => s.state === 'connected');
+    if (S.broadcast && live.length < 2) { S.broadcast = false; $('bcBtn').setAttribute('aria-pressed', 'false'); }
+    $('bcbar').hidden = !S.broadcast;
+    if (S.broadcast) $('bcbar').innerHTML = `▲ 广播中 · 键盘输入同时发送到：${live.map(s => `<span class="t">${esc(s.name)}</span>`).join('')}`;
+  }
+  $('bcBtn').onclick = () => setBroadcast(!S.broadcast);
+
+  function toggleMax() {
+    const c = $('center'); const on = !c.classList.contains('max'); c.classList.toggle('max', on);
+    $('maxBtn').textContent = on ? '还原' : '终端最大化';
+    $('restoreBtn').hidden = !on;
+    if (S.active) requestAnimationFrame(() => { try { S.active.fit.fit(); } catch { /* */ } S.active.term.focus(); });
+  }
+  $('maxBtn').onclick = toggleMax;
+  $('restoreBtn').onclick = toggleMax;
+
+  /* ================= 地球 ================= */
+  let globe = null;
+  try { globe = window.Globe($('globe')); globe.onSelect = name => select(name); } catch (e) { console.error(e); }
+  function updateGlobe() {
+    if (!globe || !S.settings) return;
+    globe.setData({ me: S.settings.me, hosts: S.hosts, stateOf: hostState, traffic: S.traffic, selected: S.selected });
+    const live = S.sessions.filter(s => s.state === 'connected').length;
+    const ok = S.hosts.filter(h => ['ok', 'live'].includes(hostState(h.name))).length;
+    const down = S.hosts.filter(h => hostState(h.name) === 'down').length;
+    const rtts = S.hosts.map(h => S.status[h.name]).filter(s => s && s.rtt).map(s => s.rtt);
+    $('meshStats').innerHTML = `<div><b>${live}</b>加密会话</div><div><b>${ok}/${S.hosts.length}</b>可达</div>` +
+      `<div><b>${rtts.length ? Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length) + ' ms' : '—'}</b>平均延迟</div><div class="rb"><b>${down}</b>不通</div>`;
+  }
+  $('spinBtn').onclick = () => { if (globe) $('spinBtn').textContent = globe.toggleSpin() ? '暂停旋转' : '继续旋转'; };
+  if (RM) $('spinBtn').textContent = '继续旋转';
+
+  /* ================= KPI / 时钟 / 数据带 ================= */
+  function updateKpis() {
+    const ok = S.hosts.filter(h => ['ok', 'live'].includes(hostState(h.name))).length;
+    $('kOnline').textContent = `${ok}/${S.hosts.length}`;
+    $('kSess').textContent = S.sessions.filter(s => s.state === 'connected').length;
+    $('kDown').textContent = S.hosts.filter(h => hostState(h.name) === 'down').length;
+    $('kThruV').textContent = '流量 ' + fmtBytes(S.thru[S.thru.length - 1]);
+    spark($('kThru'), S.thru, '#3cff8e', 0);
+  }
+  function renderTicker() {
+    const tot = S.thru[S.thru.length - 1];
+    const trusted = S.hosts.filter(h => h.fp).length;
+    const live = S.sessions.filter(s => s.state === 'connected');
+    const items = [
+      `会话流量 <b>${fmtBytes(tot)}</b>`,
+      `已连接 <em>${live.length}</em>${live.length ? ' · ' + live.map(s => esc(s.name)).join(' / ') : ''}`,
+      `已信任主机指纹 <b>${trusted}/${S.hosts.length}</b>`,
+      `不通 <s>${S.hosts.filter(h => hostState(h.name) === 'down').length}</s>`,
+      `最近检测 <b>${S.lastProbe ? hms(S.lastProbe) : '—'}</b>`,
+      `广播 ${S.broadcast ? '<s>开启</s>' : '<b>关闭</b>'}`,
+      `密码和口令只在本机内存中使用 · 审计日志不记录输入内容`,
+      `数据目录 <b>${esc(S.dataDir)}</b>`,
+    ].map(x => `<span>${x}</span>`).join('');
+    $('track').innerHTML = items + items;
+  }
+  setInterval(() => { $('clock').textContent = hms(new Date()); updateTimer(); }, 1000);
+  setInterval(renderTicker, 5000);
+
+  /* ================= 审计流 ================= */
+  const TAG = { conn: 'CONN', fail: 'FAIL', key: 'KEY', cfg: 'CFG', cast: 'CAST', net: 'NET' };
+  function addAudit(ev, fresh) {
+    const el = $('audit');
+    const d = new Date(ev.time);
+    const div = document.createElement('div');
+    div.className = `ev t-${ev.type}${fresh && !RM ? ' new' : ''}`;
+    div.innerHTML = `<time>${hms(d)}</time><span class="tag">${TAG[ev.type] || ev.type.toUpperCase()}</span><p>${esc(ev.msg)}</p>`;
+    el.prepend(div);
+    while (el.children.length > 150) el.lastChild.remove();
+  }
+
+  /* ================= 图标 / 通用控件（分段按钮、显示密码、关闭按钮） ================= */
+  const SV = 'viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"';
+  const ICON = {
+    lock: `<svg ${SV}><rect x="3" y="7" width="10" height="7"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`,
+    eye: `<svg ${SV}><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>`,
+    eyeOff: `<svg ${SV}><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/><path d="M2.5 2.5l11 11"/></svg>`,
+    radar: `<svg ${SV}><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3"/><path d="M8 8l4.2-4.2"/></svg>`,
+    chart: `<svg ${SV}><path d="M2 13.5h12"/><path d="M3 10.5l3-3 3 2 4-5"/></svg>`,
+    file: `<svg ${SV}><path d="M4 1.5h5l3 3v10H4z"/><path d="M9 1.5v3h3M6 8.5h4M6 11h4"/></svg>`,
+    shield: `<svg ${SV}><path d="M8 1.5l5 2v4c0 3.5-2.3 5.8-5 7-2.7-1.2-5-3.5-5-7v-4z"/><path d="M5.8 8l1.6 1.6 3-3.2"/></svg>`,
+  };
+  function hydrateIcons(root) {
+    root.querySelectorAll('[data-icon]').forEach(el => { if (!el.firstElementChild) el.innerHTML = ICON[el.dataset.icon] || ''; });
+    root.querySelectorAll('[data-eye]').forEach(b => { if (!b.firstElementChild) b.innerHTML = ICON.eye; });
+  }
+  hydrateIcons(document);
+  function resetEye(id) { const inp = $(id), b = document.querySelector(`[data-eye="${id}"]`); inp.type = 'password'; if (b) { b.innerHTML = ICON.eye; b.setAttribute('aria-label', '显示密码'); } }
+  const SEG_INPUT = { f_authSeg: 'f_auth', s_probeSeg: 's_probeInterval' };
+  function setSeg(id, v) {
+    const seg = $(id); let hit = null;
+    seg.querySelectorAll('button').forEach(b => { const on = b.dataset.v === String(v); if (on) hit = b; b.setAttribute('aria-checked', String(on)); });
+    if (!hit) { hit = seg.querySelector('button'); hit.setAttribute('aria-checked', 'true'); }
+    $(SEG_INPUT[id]).value = hit.dataset.v;
+    if (id === 'f_authSeg') syncAuth();
+  }
+  document.addEventListener('click', e => {
+    const eye = e.target.closest('[data-eye]');
+    if (eye) {
+      const inp = $(eye.dataset.eye), show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      eye.innerHTML = show ? ICON.eyeOff : ICON.eye;
+      eye.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+      inp.focus();
+      return;
+    }
+    const sb = e.target.closest('.seg button');
+    if (sb) { setSeg(sb.parentElement.id, sb.dataset.v); return; }
+    const cl = e.target.closest('[data-close]');
+    if (cl) $(cl.dataset.close).hidden = true;
+  });
+
+  /* ================= 询问框（密码 / 口令 / 指纹 / 确认） ================= */
+  let dlgResolve = null;
+  function openDlg({ eyebrow, title, body, actions, danger }) {
+    $('dlgEyebrow').textContent = eyebrow;
+    $('dlgTitle').textContent = title;
+    $('dlgBody').innerHTML = body;
+    const bar = $('dlgActions');
+    bar.innerHTML = '';
+    const mk = a => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn ' + (a.cls || ''); b.textContent = a.label;
+      if (a.id) b.id = a.id;
+      b.onclick = a.run; bar.appendChild(b);
+    };
+    actions.filter(a => a.left).forEach(mk);
+    const g = document.createElement('span'); g.className = 'grow'; bar.appendChild(g);
+    actions.filter(a => !a.left).forEach(mk);
+    hydrateIcons($('dlgBody'));
+    $('dlgSheet').classList.toggle('danger', !!danger);
+    $('dlg').hidden = false;
+  }
+  function closeDlg() { $('dlg').hidden = true; dlgResolve = null; }
+  function dismissDlg() {
+    if ($('dlg').hidden) return;
+    if (dlgResolve) dlgResolve(false);
+    else if (S.asks.length) answer(S.asks[0].kind.startsWith('hostkey') ? false : null);
+  }
+  $('dlgX').onclick = dismissDlg;
+  function answer(value) {
+    const a = S.asks.shift(); if (!a) return;
+    wsSend({ t: 'answer', qid: a.qid, value });
+    closeDlg();
+    showAsk();
+    if (S.active) S.active.term.focus();
+  }
+  const where = a => `<b class="${a.kind === 'hostkey-changed' ? 'r' : 'c'}">${esc(a.name)}</b>（${esc(a.host)}:${a.port}）`;
+  const fpCode = fp => esc(String(fp || '').replace(/^SHA256:/, ''));
+  function showAsk() {
+    const a = S.asks[0];
+    if (!a) return;
+    const s = bySid(a.sid);
+    if (s && s !== S.active) activate(s);
+    const who = s ? ' · ' + s.name : '';
+    if (a.kind === 'password' || a.kind === 'passphrase') {
+      const isPw = a.kind === 'password';
+      const canSave = isPw && a.canSave;
+      const retryText = a.reason === 'saved-wrong' ? '已保存的密码登录失败（可能密码已经改了），请输入新密码。' : a.retry ? `${isPw ? '密码' : '口令'}不对，请重新输入。` : '';
+      const submitAsk = ok => {
+        if (!ok) return answer(null);
+        const on = $('askRem').checked;
+        if (canSave) store.set('savePw', on);
+        answer({ value: $('askIn').value, remember: !canSave && on, save: canSave && on });
+      };
+      openDlg({
+        eyebrow: (isPw ? 'AUTH · PASSWORD' : 'AUTH · KEY PASSPHRASE') + who,
+        title: isPw ? '输入密码' : '输入私钥口令',
+        body: `<div class="target">${esc(isPw ? a.id : a.file)}</div>
+          ${retryText ? `<div class="note bad">${retryText}</div>` : ''}
+          <div class="field"><label class="fl" for="askIn">${isPw ? '密码' : '私钥口令'}</label>
+            <div class="pw"><input class="in" type="password" id="askIn" autocomplete="off"><button class="eye" type="button" data-eye="askIn" aria-label="显示密码"></button></div></div>
+          <label class="opt-row" for="askRem"><span class="opt-ico" data-icon="lock"></span>
+            <span class="opt-txt"><b>${canSave ? '保存密码，下次自动登录' : '本次运行期间记住'}</b><small>${canSave ? '登录成功后才保存，用 Windows 账户加密存在本机' : '只保存在内存里，退出程序就清除'}</small></span>
+            <input class="switch" type="checkbox" id="askRem"></label>`,
+        actions: [{ label: '取消', cls: 'ghost', run: () => submitAsk(false) }, { label: isPw ? '登录' : '解锁私钥', cls: 'pri', run: () => submitAsk(true) }],
+      });
+      $('askRem').checked = canSave ? store.get('savePw', true) : false;
+      const inp = $('askIn');
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitAsk(true); } });
+      setTimeout(() => inp.focus(), 0);
+    } else if (a.kind === 'hostkey-new') {
+      openDlg({
+        eyebrow: 'HOST KEY · VERIFY' + who,
+        title: '确认服务器身份',
+        body: `<p>第一次连接 ${where(a)}，请核对它的主机指纹：</p>
+          <div class="fp"><span class="k">主机指纹 · SHA256</span><code>${fpCode(a.fp)}</code></div>
+          <p class="hint">主机指纹相当于服务器的“身份证号”。信任后 GRIDLINK 会记住它，以后每次连接自动核对，对不上就拦截并警告。</p>
+          <p class="hint">自己刚开的服务器、地址也没填错，一般可以直接信任。想严格核对：AWS 在控制台「获取系统日志」里找 <code>SSH HOST KEY FINGERPRINTS</code>；其他服务器请管理员运行 <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>。</p>`,
+        actions: [{ label: '取消', cls: 'ghost', run: () => answer(false) }, { label: '信任并连接', cls: 'pri', id: 'trustBtn', run: () => answer(true) }],
+      });
+      setTimeout(() => $('trustBtn') && $('trustBtn').focus(), 0);
+    } else if (a.kind === 'hostkey-changed') {
+      openDlg({
+        eyebrow: 'SECURITY · HOST KEY CHANGED' + who,
+        title: '主机指纹变了',
+        danger: true,
+        body: `<div class="note bad">可能是服务器重装或更换了，也可能有人在中间拦截连接。没有确认之前，请不要继续。</div>
+          <p>${where(a)}</p>
+          <div class="fp old"><span class="k">上次信任的指纹</span><code>${fpCode(a.old)}</code></div>
+          <div class="fp"><span class="k">这次收到的指纹</span><code>${fpCode(a.fp)}</code></div>
+          <label class="opt-row warnrow" for="chgOk"><span class="opt-ico" data-icon="shield"></span>
+            <span class="opt-txt"><b>我已经和管理员确认过</b><small>这是服务器新的、正确的指纹</small></span>
+            <input class="switch" type="checkbox" id="chgOk"></label>`,
+        actions: [
+          { label: '更新指纹并连接', cls: 'danger', id: 'chgBtn', left: true, run: () => { if ($('chgOk').checked) answer(true); } },
+          { label: '拒绝连接', cls: 'pri', id: 'rejBtn', run: () => answer(false) },
+        ],
+      });
+      $('chgBtn').disabled = true;
+      $('chgOk').onchange = e => { $('chgBtn').disabled = !e.target.checked; };
+      setTimeout(() => $('rejBtn').focus(), 0);
+    }
+  }
+  function confirmDlg(title, text, okLabel, danger) {
+    return new Promise(resolve => {
+      if (S.asks.length) { resolve(false); return; } // 正在询问时不叠加
+      const done = v => { closeDlg(); resolve(v); };
+      openDlg({
+        eyebrow: danger ? 'CONFIRM · CAUTION' : 'CONFIRM',
+        title, danger,
+        body: `<p>${esc(text)}</p>`,
+        actions: [{ label: '取消', cls: 'ghost', run: () => done(false) }, { label: okLabel, cls: danger ? 'danger-fill' : 'pri', id: 'cfmOk', run: () => done(true) }],
+      });
+      dlgResolve = done;
+      setTimeout(() => $('cfmOk').focus(), 0);
+    });
+  }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') dismissDlg(); });
+
+  /* ================= 服务器表单 ================= */
+  let formOld = null, formConnect = false, delArmed = false;
+  function fillDatalists() {
+    if (S.settings) $('dl_cities').innerHTML = S.settings.cities.map(c => `<option value="${esc(c)}">`).join('');
+    $('dl_groups').innerHTML = [...new Set(S.hosts.map(h => h.group))].map(g => `<option value="${esc(g)}">`).join('');
+  }
+  function openForm(name) {
+    const h = name ? S.byName[name] : null;
+    formOld = h && h.source === 'config' ? h.name : null;
+    delArmed = false;
+    $('formEyebrow').textContent = h ? 'HOST · EDIT' : 'HOST · NEW';
+    $('formTitle').textContent = h ? `编辑 ${h.name}` : '添加服务器';
+    $('formNote').hidden = !(h && h.source === 'ssh-config');
+    $('formNote').textContent = '这台来自 ~/.ssh/config。保存后会在 GRIDLINK 的配置里存一份，以后以这份为准（不会修改 ~/.ssh/config）。';
+    $('f_name').value = h ? h.name : '';
+    $('f_group').value = h && h.group !== '未分组' ? h.group : '';
+    $('f_host').value = h ? h.host : '';
+    $('f_port').value = h ? h.port : (S.settings ? S.settings.defaults.port : 22);
+    $('f_user').value = h ? h.user : (S.settings ? S.settings.defaults.user : '');
+    $('f_key').value = h ? h.key : '';
+    setSeg('f_authSeg', h && h.key ? 'key' : h && h.agent ? 'agent' : 'auto');
+    $('f_password').value = '';
+    resetEye('f_password');
+    formHadPw = !!(h && h.hasPassword);
+    $('f_password').placeholder = formHadPw ? '已保存（不修改就留空）' : '服务器的登录密码';
+    $('f_savePw').checked = formHadPw;
+    syncPwHint();
+    $('f_jump').innerHTML = '<option value="">不经过跳板机（直连）</option>' + S.hosts.filter(x => !h || x.name !== h.name).map(x => `<option value="${esc(x.name)}">${esc(x.name)}（${esc(x.host)}）</option>`).join('')
+      + (h && h.jump && !S.byName[h.jump] ? `<option value="${esc(h.jump)}">${esc(h.jump)}</option>` : '');
+    $('f_jump').value = h ? h.jump : '';
+    $('f_city').value = h ? h.city : '';
+    $('f_note').value = h ? h.note : '';
+    $('f_del').hidden = !formOld; $('f_del').textContent = '删除';
+    $('formErr').hidden = true;
+    $('form').hidden = false;
+    $('form').querySelector('.mb').scrollTop = 0;
+    setTimeout(() => (h ? $('f_host') : $('f_name')).focus(), 0);
+  }
+  const AUTH_DESC = {
+    auto: '先试 ~/.ssh 里的默认密钥（id_ed25519 / id_ecdsa / id_rsa），不行再用密码。',
+    key: '使用指定的私钥文件；私钥有口令时会询问。不行再用密码。',
+    agent: '使用 Windows OpenSSH ssh-agent 里的密钥，不行再用密码。',
+  };
+  function syncAuth() {
+    const v = $('f_auth').value;
+    $('f_keyRow').hidden = v !== 'key';
+    $('f_authDesc').textContent = AUTH_DESC[v] || '';
+  }
+  // 密码保存状态：勾选框 + 一句话说明保存后会发生什么
+  let formHadPw = false;
+  function syncPwHint() {
+    const save = $('f_savePw').checked, pw = $('f_password').value, el = $('f_pwHint');
+    let text, cls = '';
+    if (save && pw) { text = '保存后加密存在本机（Windows 账户加密），下次连接自动登录。'; cls = 'ok'; }
+    else if (save && formHadPw) { text = '✓ 已保存密码（加密），连接时自动登录。要改密码就在上面输入新的。'; cls = 'ok'; }
+    else if (save) { text = '请在上面输入要保存的密码。'; cls = 'warn'; }
+    else if (formHadPw) { text = '保存后会删除已保存的密码，以后每次连接时询问。'; cls = 'warn'; }
+    else text = '不保存：每次连接时询问密码（登录弹窗里也可以勾选保存）。';
+    el.textContent = text; el.className = cls;
+  }
+  $('f_password').addEventListener('input', () => { if ($('f_password').value) $('f_savePw').checked = true; syncPwHint(); });
+  $('f_savePw').addEventListener('change', syncPwHint);
+  function submitForm(connect) {
+    const host = {
+      name: $('f_name').value.trim(), group: $('f_group').value.trim(), host: $('f_host').value.trim(), port: $('f_port').value,
+      user: $('f_user').value.trim(), auth: $('f_auth').value, key: $('f_key').value.trim(),
+      password: $('f_savePw').checked ? $('f_password').value : '', clearPassword: !$('f_savePw').checked,
+      jump: $('f_jump').value, city: $('f_city').value.trim(), note: $('f_note').value.trim(),
+    };
+    if (host.auth === 'key' && !host.key) { showFormErr('选了“指定私钥文件”，请填写私钥路径'); return; }
+    if ($('f_savePw').checked && !host.password && !formHadPw) { showFormErr('勾选了“保存密码”，请填写密码；不想保存就取消勾选'); $('f_password').focus(); return; }
+    formConnect = connect ? host.name : false;
+    wsSend({ t: 'saveHost', host, old: formOld });
+  }
+  function showFormErr(msg) { $('formErr').textContent = msg; $('formErr').hidden = false; }
+  $('hostForm').addEventListener('submit', e => { e.preventDefault(); submitForm(false); });
+  $('f_saveConn').onclick = () => { if ($('hostForm').reportValidity()) submitForm(true); };
+  $('f_del').onclick = () => {
+    if (!delArmed) { delArmed = true; $('f_del').textContent = '再点一次确认删除'; return; }
+    wsSend({ t: 'deleteHost', name: formOld });
+  };
+  function onSaved(m) {
+    if (m.settings) { if (m.ok) { $('settings').hidden = true; toast('设置已保存'); } else toast(m.msg, true); return; }
+    if (!m.ok) { if (!$('form').hidden) showFormErr(m.msg); else toast(m.msg, true); return; }
+    $('form').hidden = true;
+    if (m.deleted) { toast(`已删除 ${m.deleted}`); if (S.selected === m.deleted) S.selected = null; return; }
+    toast(`已保存 ${m.name}`);
+    S.selected = m.name; store.set('selected', m.name);
+    if (formConnect === m.name) setTimeout(() => openSession(m.name), 50);
+    formConnect = false;
+  }
+
+  /* ================= 设置 ================= */
+  function openSettings() {
+    const st = S.settings; if (!st) return;
+    $('s_meName').value = st.me.name; $('s_meCity').value = st.me.city;
+    $('s_probeOnStart').checked = !!st.probe.onStart;
+    setSeg('s_probeSeg', String(st.probe.intervalSec || 0));
+    $('s_metrics').checked = !!st.metrics.enabled; $('s_metricsInterval').value = st.metrics.intervalSec;
+    $('s_importSsh').checked = !!st.importSshConfig;
+    $('s_defUser').value = st.defaults.user; $('s_defPort').value = st.defaults.port;
+    $('s_path').textContent = `数据目录 ${S.dataDir}`;
+    $('s_path').title = S.dataDir;
+    $('settings').hidden = false;
+    $('settings').querySelector('.mb').scrollTop = 0;
+    setTimeout(() => $('s_meName').focus(), 0);
+  }
+  $('setBtn').onclick = openSettings;
+  $('setForm').addEventListener('submit', e => {
+    e.preventDefault();
+    wsSend({ t: 'saveSettings', settings: {
+      meName: $('s_meName').value.trim(), meCity: $('s_meCity').value.trim(), probeOnStart: $('s_probeOnStart').checked,
+      probeIntervalSec: $('s_probeInterval').value, metricsEnabled: $('s_metrics').checked, metricsIntervalSec: $('s_metricsInterval').value,
+      importSshConfig: $('s_importSsh').checked, defaultUser: $('s_defUser').value.trim(), defaultPort: $('s_defPort').value,
+    } });
+  });
+  $('quitBtn').onclick = async () => {
+    const n = S.sessions.filter(s => s.state === 'connected').length;
+    if (await confirmDlg('退出 GRIDLINK？', n ? `${n} 个已连接的会话会全部断开。` : '后台服务会停止，下次从开始菜单或桌面图标打开。', '退出', true)) {
+      wsSend({ t: 'quit' });
+      setTimeout(() => { document.body.innerHTML = '<p style="padding:40px;font-family:sans-serif;color:#5f8796">GRIDLINK 已退出，可以关闭这个窗口了。</p>'; }, 300);
+    }
+  };
+
+  /* ================= 命令面板 ================= */
+  let palItems = [], palIdx = 0;
+  function actions() {
+    const list = S.hosts.map(h => ({ kind: 'conn', label: h.name, hint: `${h.user}@${h.host} · ${STATE_LABEL[hostState(h.name)]}`, run: () => openSession(h.name) }));
+    list.push(
+      { label: '添加服务器', hint: '新建', run: () => openForm(null) },
+      { label: '检测所有服务器的连通性', hint: '检测', run: () => wsSend({ t: 'probe' }) },
+      { label: S.broadcast ? '关闭广播输入' : '开启广播输入', hint: '广播 broadcast', run: () => setBroadcast(!S.broadcast) },
+      { label: '清空当前终端屏幕', hint: 'clear', run: () => S.active && S.active.term.clear() },
+      { label: '终端最大化 / 还原', hint: '布局', run: toggleMax },
+      { label: '字体放大', hint: 'A+', run: () => setFont(S.font + 1) },
+      { label: '字体缩小', hint: 'A−', run: () => setFont(S.font - 1) },
+      { label: '设置', hint: 'settings', run: openSettings },
+      { label: '重新载入配置文件', hint: 'reload', run: () => wsSend({ t: 'reload' }) },
+    );
+    if (S.selected) list.push({ label: `编辑 ${S.selected}`, hint: '编辑', run: () => openForm(S.selected) });
+    return list;
+  }
+  function openPalette() { $('pal').hidden = false; $('palIn').value = ''; filterPal(); $('palIn').focus(); }
+  function closePalette() { $('pal').hidden = true; if (S.active) S.active.term.focus(); }
+  function filterPal() {
+    const q = $('palIn').value.trim().toLowerCase();
+    palItems = actions().filter(a => !q || `${a.label} ${a.hint} ${a.kind === 'conn' ? '连接 ssh' : '操作'}`.toLowerCase().includes(q));
+    palIdx = 0; renderPal();
+  }
+  function renderPal() {
+    $('palList').innerHTML = palItems.map((a, i) => `<div class="po${i === palIdx ? ' on' : ''}" data-i="${i}"><span class="k ${a.kind === 'conn' ? 'conn' : ''}">${a.kind === 'conn' ? '连接' : '操作'}</span><span class="l">${esc(a.label)}</span><small>${esc(a.hint)}</small></div>`).join('') || '<div class="po empty">没有匹配项</div>';
+    const on = $('palList').querySelector('.po.on'); if (on) on.scrollIntoView({ block: 'nearest' });
+  }
+  $('palIn').addEventListener('input', filterPal);
+  $('palIn').addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); palIdx = Math.min(palItems.length - 1, palIdx + 1); renderPal(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); palIdx = Math.max(0, palIdx - 1); renderPal(); }
+    else if (e.key === 'Enter') { const a = palItems[palIdx]; closePalette(); if (a) a.run(); }
+    else if (e.key === 'Escape') closePalette();
+  });
+  $('palList').addEventListener('click', e => { const el = e.target.closest('.po[data-i]'); if (!el) return; const a = palItems[+el.dataset.i]; closePalette(); a.run(); });
+  for (const id of ['pal', 'form', 'settings']) $(id).addEventListener('mousedown', e => { if (e.target === $(id)) { if (id === 'pal') closePalette(); else $(id).hidden = true; } });
+  $('openPal').onclick = openPalette;
+  document.addEventListener('keydown', e => {
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey && e.shiftKey && k === 'k') { e.preventDefault(); if ($('pal').hidden) openPalette(); else closePalette(); }
+    else if (e.ctrlKey && !e.shiftKey && k === 'k' && !e.target.closest('.pane') && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { e.preventDefault(); openPalette(); }
+    else if (e.key === 'Escape') { if (!$('pal').hidden) closePalette(); else if (!$('form').hidden) $('form').hidden = true; else if (!$('settings').hidden) $('settings').hidden = true; }
+  });
+
+  /* ================= 剪贴板 / 提示 ================= */
+  let toastT = null;
+  function toast(msg, bad) {
+    const t = $('toast'); t.textContent = msg; t.hidden = false; t.classList.toggle('bad', !!bad);
+    clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600);
+  }
+  function copyText(text, okMsg) {
+    const fallback = () => {
+      const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      let ok = false; try { ok = document.execCommand('copy'); } catch { /* */ }
+      ta.remove();
+      toast(ok ? okMsg : '复制失败，请手动选择复制', !ok);
+    };
+    try { navigator.clipboard.writeText(text).then(() => toast(okMsg), fallback); } catch { fallback(); }
+  }
+
+  window.addEventListener('beforeunload', e => {
+    if (S.sessions.some(s => s.state === 'connected')) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  function renderAll() { renderHosts(); renderIntel(); renderTabs(); updateKpis(); updateGlobe(); renderTicker(); }
+  renderTabs();
+  connectWs();
+})();

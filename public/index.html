@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GRIDLINK</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/vendor/xterm.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <polygon points="16,2 29,9.5 29,22.5 16,30 3,22.5 3,9.5" fill="none" stroke="#1ee3ff" stroke-width="1.4"/>
+        <polygon points="16,8 23.5,12.3 23.5,19.7 16,24 8.5,19.7 8.5,12.3" fill="rgba(60,255,142,.12)" stroke="#3cff8e" stroke-width="1"/>
+        <path d="M12 13.5l3 2.5-3 2.5M16.5 19h4" fill="none" stroke="#eafcff" stroke-width="1.4" stroke-linecap="square"/>
+      </svg>
+      <div><div class="logo" data-text="GRIDLINK">GRIDLINK</div><div class="sub" id="sub">SSH 管理平台</div></div>
+    </div>
+    <button class="search" id="openPal" type="button"><span>搜索服务器、操作…</span><kbd>Ctrl Shift K</kbd></button>
+    <div class="kpis">
+      <div class="kpi"><b id="kOnline">–</b><span>可达</span></div>
+      <div class="kpi"><b id="kSess">0</b><span>已连接会话</span></div>
+      <div class="kpi warn"><b id="kDown">0</b><span>不通</span></div>
+      <div class="kpi"><canvas id="kThru"></canvas><span id="kThruV">流量 0 B/s</span></div>
+    </div>
+    <div class="opr">
+      <div class="clock" id="clock">--:--:--</div>
+      <div class="oprbtns">
+        <button class="lnk" id="setBtn" type="button">设置</button>
+        <button class="lnk" id="quitBtn" type="button" hidden>退出程序</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="grid">
+    <aside class="panel hosts">
+      <div class="ph"><h2>服务器</h2><span class="en">INVENTORY</span><button class="btn sm add" id="addBtn" type="button">＋ 添加</button></div>
+      <div class="filter">
+        <input id="hostFilter" placeholder="筛选：名称 / 地址 / 分组" autocomplete="off" aria-label="筛选服务器">
+        <div class="chips" id="chips">
+          <button class="chip" type="button" data-f="all" aria-pressed="true">全部</button>
+          <button class="chip" type="button" data-f="ok" aria-pressed="false">可达</button>
+          <button class="chip" type="button" data-f="down" aria-pressed="false">不通</button>
+          <button class="chip" type="button" data-f="live" aria-pressed="false">已连接</button>
+        </div>
+      </div>
+      <div class="hlist" id="hlist"></div>
+      <div class="hfoot">
+        <button class="btn sm" id="probeBtn" type="button">检测连通性</button>
+        <button class="btn sm" id="reloadBtn" type="button" title="手动改了 config.json 后点这里">重新载入</button>
+      </div>
+    </aside>
+
+    <section class="center" id="center">
+      <div class="panel netmap" id="netmap">
+        <canvas id="globe" aria-label="服务器分布地球，可拖动旋转，点击节点选择服务器"></canvas>
+        <div class="ov tl"><h2>全球拓扑</h2><span class="en">GLOBAL MESH · 拖动旋转</span></div>
+        <div class="ov tr" id="meshStats"></div>
+        <div class="ov bl">
+          <span><i style="background:var(--green)"></i>已连接</span>
+          <span><i style="background:var(--cyan)"></i>可达</span>
+          <span><i style="background:var(--red)"></i>不通</span>
+          <span><i style="background:var(--muted)"></i>未检测</span>
+        </div>
+        <div class="ov br">
+          <button class="btn" id="spinBtn" type="button">暂停旋转</button>
+          <button class="btn" id="maxBtn" type="button">终端最大化</button>
+        </div>
+      </div>
+
+      <div class="panel term" id="term">
+        <div class="tabs" id="tabs" role="tablist"></div>
+        <div class="tbar" id="tbar">
+          <span class="path" id="tpath">未连接</span>
+          <span class="timer" id="timer" hidden></span>
+          <button class="btn sm" id="fontDown" type="button" title="缩小字体">A−</button>
+          <button class="btn sm" id="fontUp" type="button" title="放大字体">A+</button>
+          <button class="btn sm" id="bcBtn" type="button" aria-pressed="false" title="把键盘输入同时发到所有已连接的会话">广播</button>
+          <button class="btn sm" id="restoreBtn" type="button" hidden>显示拓扑</button>
+        </div>
+        <div class="tbody" id="tbody">
+          <div class="panes" id="panes"></div>
+          <div class="empty" id="empty">
+            <div class="empty-in">
+              <div class="big">READY<span class="cur">_</span></div>
+              <ol>
+                <li>点左上角 <b>＋ 添加</b>，填写服务器地址和用户名</li>
+                <li><b>双击</b>服务器（或选中后按 Enter）打开终端</li>
+                <li>第一次连接时核对并信任<b>主机指纹</b>，然后输入密码或使用私钥</li>
+              </ol>
+              <p>选中文字右键复制，没选中时右键粘贴 · Ctrl+Shift+C / V 也可以</p>
+            </div>
+          </div>
+        </div>
+        <div class="bcbar" id="bcbar" hidden></div>
+      </div>
+    </section>
+
+    <aside class="panel intel">
+      <div class="ph"><h2>主机情报</h2><span class="en">HOST INTEL</span></div>
+      <div class="intel-top" id="intel"></div>
+      <div class="ph a-h"><h2>审计流</h2><span class="en">AUDIT</span><span class="live">LIVE</span></div>
+      <div class="audit" id="audit"></div>
+    </aside>
+  </main>
+
+  <footer class="bot"><div class="ticker"><div class="track" id="track"></div></div></footer>
+</div>
+
+<div class="offline" id="offline" hidden>后台服务已断开，正在重连…（如果已经退出了 GRIDLINK，请从开始菜单重新打开）</div>
+
+<div class="modal-back" id="pal" hidden>
+  <div class="sheet pal" role="dialog" aria-label="命令面板">
+    <div class="pal-in">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+      <input id="palIn" placeholder="搜索服务器或操作，例如 aws / 广播 / 设置" autocomplete="off" spellcheck="false">
+      <kbd>Esc</kbd>
+    </div>
+    <div id="palList"></div>
+    <div class="palfoot"><span><kbd>↑</kbd><kbd>↓</kbd>选择</span><span><kbd>Enter</kbd>执行</span><span><kbd>Ctrl Shift K</kbd>随时打开</span></div>
+  </div>
+</div>
+
+<div class="modal-back" id="dlg" hidden>
+  <div class="sheet narrow" id="dlgSheet" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+    <header class="mh">
+      <div><div class="eyebrow" id="dlgEyebrow"></div><h3 id="dlgTitle"></h3></div>
+      <button class="mx" type="button" id="dlgX" aria-label="关闭">×</button>
+    </header>
+    <div class="mb" id="dlgBody"></div>
+    <footer class="mf" id="dlgActions"></footer>
+  </div>
+</div>
+
+<div class="modal-back" id="form" hidden>
+  <form class="sheet" id="hostForm" autocomplete="off">
+    <header class="mh">
+      <div><div class="eyebrow" id="formEyebrow">HOST · NEW</div><h3 id="formTitle">添加服务器</h3></div>
+      <button class="mx" type="button" data-close="form" aria-label="关闭">×</button>
+    </header>
+    <div class="mb">
+      <div class="note warn" id="formNote" hidden></div>
+      <section class="fs">
+        <h4 class="fs-h">基本信息 <span>IDENTITY</span></h4>
+        <div class="g2">
+          <label class="field"><span class="fl">名称 <i class="req">*</i></span><input class="in" id="f_name" required maxlength="48" placeholder="例如 web-01"></label>
+          <label class="field"><span class="fl">分组</span><input class="in" id="f_group" list="dl_groups" placeholder="例如 生产 / 测试"></label>
+        </div>
+        <div class="g-addr">
+          <label class="field"><span class="fl">地址 <i class="req">*</i></span><input class="in mono" id="f_host" required placeholder="IP 或域名，例如 192.168.1.10"></label>
+          <label class="field"><span class="fl">端口</span><input class="in mono" id="f_port" type="number" min="1" max="65535" value="22"></label>
+        </div>
+        <label class="field"><span class="fl">用户名</span><input class="in mono" id="f_user" placeholder="例如 ubuntu / root"></label>
+      </section>
+
+      <section class="fs">
+        <h4 class="fs-h">认证 <span>AUTH</span></h4>
+        <div class="field">
+          <span class="fl">登录方式</span>
+          <div class="seg" id="f_authSeg" role="radiogroup" aria-label="登录方式">
+            <button type="button" role="radio" data-v="auto">自动</button>
+            <button type="button" role="radio" data-v="key">私钥文件</button>
+            <button type="button" role="radio" data-v="agent">ssh-agent</button>
+          </div>
+          <input type="hidden" id="f_auth" value="auto">
+          <p class="hint" id="f_authDesc"></p>
+        </div>
+        <label class="field" id="f_keyRow" hidden><span class="fl">私钥路径</span><input class="in mono" id="f_key" placeholder="例如 C:\Users\me\.ssh\id_ed25519"></label>
+        <div class="field">
+          <label class="fl" for="f_password">密码</label>
+          <div class="pw">
+            <input class="in" id="f_password" type="password" autocomplete="new-password" placeholder="服务器的登录密码">
+            <button class="eye" type="button" data-eye="f_password" aria-label="显示密码"></button>
+          </div>
+        </div>
+        <label class="opt-row" for="f_savePw">
+          <span class="opt-ico" data-icon="lock"></span>
+          <span class="opt-txt"><b>保存密码，下次自动登录</b><small id="f_pwHint"></small></span>
+          <input class="switch" type="checkbox" id="f_savePw">
+        </label>
+      </section>
+
+      <section class="fs">
+        <h4 class="fs-h">网络与位置 <span>ROUTE</span></h4>
+        <div class="g2">
+          <label class="field"><span class="fl">跳板机</span><select class="in" id="f_jump"><option value="">不经过跳板机（直连）</option></select></label>
+          <label class="field"><span class="fl">位置 <i class="opt">地球上的节点</i></span><input class="in" id="f_city" list="dl_cities" placeholder="城市，例如 东京 / 新加坡"></label>
+        </div>
+        <label class="field"><span class="fl">备注</span><input class="in" id="f_note" maxlength="120" placeholder="例如 用途、负责人"></label>
+      </section>
+      <div class="note bad" id="formErr" hidden></div>
+    </div>
+    <footer class="mf">
+      <button class="btn danger" type="button" id="f_del" hidden>删除</button>
+      <span class="grow"></span>
+      <button class="btn ghost" type="button" data-close="form">取消</button>
+      <button class="btn" type="submit" id="f_save">保存</button>
+      <button class="btn pri" type="button" id="f_saveConn">保存并连接</button>
+    </footer>
+  </form>
+</div>
+
+<div class="modal-back" id="settings" hidden>
+  <form class="sheet" id="setForm" autocomplete="off">
+    <header class="mh">
+      <div><div class="eyebrow">SYSTEM · SETTINGS</div><h3>设置</h3></div>
+      <button class="mx" type="button" data-close="settings" aria-label="关闭">×</button>
+    </header>
+    <div class="mb">
+      <section class="fs">
+        <h4 class="fs-h">我的位置 <span>ORIGIN</span></h4>
+        <div class="g2">
+          <label class="field"><span class="fl">我的名称</span><input class="in" id="s_meName" maxlength="40" placeholder="例如 我的电脑"></label>
+          <label class="field"><span class="fl">所在城市</span><input class="in" id="s_meCity" list="dl_cities" placeholder="例如 东京"></label>
+        </div>
+        <p class="hint">地球上所有连线都从这里出发。</p>
+      </section>
+
+      <section class="fs">
+        <h4 class="fs-h">连通性检测 <span>PROBE</span></h4>
+        <label class="opt-row" for="s_probeOnStart">
+          <span class="opt-ico" data-icon="radar"></span>
+          <span class="opt-txt"><b>启动时检测所有服务器</b><small>打开程序时测一次每台服务器的 SSH 端口能不能连上</small></span>
+          <input class="switch" type="checkbox" id="s_probeOnStart">
+        </label>
+        <div class="field">
+          <span class="fl">定时检测</span>
+          <div class="seg" id="s_probeSeg" role="radiogroup" aria-label="定时检测">
+            <button type="button" role="radio" data-v="0">关闭</button>
+            <button type="button" role="radio" data-v="60">每 1 分钟</button>
+            <button type="button" role="radio" data-v="300">每 5 分钟</button>
+            <button type="button" role="radio" data-v="900">每 15 分钟</button>
+          </div>
+          <input type="hidden" id="s_probeInterval" value="0">
+          <p class="hint">检测只连一下 SSH 端口、不登录，但服务器的日志里会留下一条连接记录。</p>
+        </div>
+      </section>
+
+      <section class="fs">
+        <h4 class="fs-h">实时指标 <span>METRICS</span></h4>
+        <label class="opt-row" for="s_metrics">
+          <span class="opt-ico" data-icon="chart"></span>
+          <span class="opt-txt"><b>已连接时采集 CPU / 内存 / 网络</b><small>通过已登录的连接读取 /proc，只读，不在服务器上安装任何东西</small></span>
+          <input class="switch" type="checkbox" id="s_metrics">
+        </label>
+        <label class="field narrow"><span class="fl">采集间隔 <i class="opt">秒，2～60</i></span><input class="in mono" id="s_metricsInterval" type="number" min="2" max="60"></label>
+      </section>
+
+      <section class="fs">
+        <h4 class="fs-h">来源与默认值 <span>DEFAULTS</span></h4>
+        <label class="opt-row" for="s_importSsh">
+          <span class="opt-ico" data-icon="file"></span>
+          <span class="opt-txt"><b>显示 ~/.ssh/config 里的服务器</b><small>只读取，不会修改这个文件</small></span>
+          <input class="switch" type="checkbox" id="s_importSsh">
+        </label>
+        <div class="g2">
+          <label class="field"><span class="fl">默认用户名</span><input class="in mono" id="s_defUser" placeholder="不填用 Windows 用户名"></label>
+          <label class="field"><span class="fl">默认端口</span><input class="in mono" id="s_defPort" type="number" min="1" max="65535"></label>
+        </div>
+      </section>
+    </div>
+    <footer class="mf">
+      <span class="mpath" id="s_path"></span>
+      <span class="grow"></span>
+      <button class="btn ghost" type="button" data-close="settings">取消</button>
+      <button class="btn pri" type="submit">保存设置</button>
+    </footer>
+  </form>
+</div>
+
+<datalist id="dl_cities"></datalist>
+<datalist id="dl_groups"></datalist>
+<div class="toast" id="toast" hidden></div>
+
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/xterm-addon-fit.js"></script>
+<script src="/globe.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

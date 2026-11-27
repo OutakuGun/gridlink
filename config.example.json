@@ -1,0 +1,8 @@
+{
+  "me": { "name": "我的电脑", "city": "东京" },
+  "probe": { "onStart": true, "intervalSec": 0 },
+  "metrics": { "enabled": true, "intervalSec": 3 },
+  "importSshConfig": true,
+  "defaults": { "user": "", "port": 22 },
+  "hosts": []
+}

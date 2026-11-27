@@ -1,0 +1,190 @@
+'use strict';
+// 端到端测试：只连本机演示 SSH 服务器，用临时数据目录，不碰真实服务器、不改项目里的 config.json。
+//   npm test
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const WebSocket = require('ws');
+
+const ROOT = path.resolve(__dirname, '..');
+const PORT = 3299, DEMO_PORT = 2298, DEMO_PORT2 = 2297;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gridlink-test-'));
+fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify({
+  me: { name: 'test', city: '东京' },
+  probe: { onStart: true, intervalSec: 0 },
+  metrics: { enabled: true, intervalSec: 2 },
+  importSshConfig: false,
+  hosts: [
+    { name: 'demo', host: '127.0.0.1', port: DEMO_PORT, user: 'demo', city: '东京' },
+    { name: 'inner', host: '127.0.0.1', port: DEMO_PORT, user: 'demo', jump: 'demo', city: '新加坡' },
+    { name: 'dead', host: '127.0.0.1', port: 1, user: 'demo' },
+    { name: 'saved-pw', host: '127.0.0.1', port: DEMO_PORT, user: 'demo', password: 'demo' },
+  ],
+}));
+
+const procs = [];
+const results = [];
+const ok = (name, cond, extra) => { results.push([name, !!cond]); console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? '  ' + extra : ''}`); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function start(file, env) {
+  const p = spawn(process.execPath, [file], { cwd: ROOT, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  p.stdout.on('data', d => process.env.VERBOSE && process.stdout.write('[' + path.basename(file) + '] ' + d));
+  p.stderr.on('data', d => process.stderr.write('[' + path.basename(file) + ' ERR] ' + d));
+  procs.push(p);
+  return p;
+}
+function get(p, headers = {}) {
+  return new Promise(resolve => {
+    http.get({ host: '127.0.0.1', port: PORT, path: p, headers }, res => { let b = ''; res.on('data', d => { b += d; }); res.on('end', () => resolve({ status: res.statusCode, body: b })); }).on('error', e => resolve({ status: 0, body: e.message }));
+  });
+}
+
+(async () => {
+  try {
+    start('demo/demo-server.js', { DEMO_PORT: String(DEMO_PORT) });
+    start('demo/demo-server.js', { DEMO_PORT: String(DEMO_PORT2) });
+    start('server.js', { PORT: String(PORT), GRIDLINK_HOME: tmp });
+    for (let i = 0; i < 50; i++) { const r = await get('/healthz'); if (r.status === 200) break; await sleep(100); }
+
+    // ---- HTTP ----
+    ok('healthz', (await get('/healthz')).body.startsWith('GridLink'));
+    ok('首页', (await get('/')).body.includes('GRIDLINK'));
+    ok('xterm 本地提供', (await get('/vendor/xterm.js')).status === 200);
+    ok('拒绝路径穿越', [403, 404].includes((await get('/..%2fconfig.json')).status));
+    ok('拒绝非本机 Host', (await get('/', { Host: 'evil.example:3299' })).status === 403);
+    ok('拒绝无口令关闭', await new Promise(r => { const q = http.request({ host: '127.0.0.1', port: PORT, path: '/internal/shutdown', method: 'POST', agent: false }, res => { res.resume(); r(res.statusCode === 403); }); q.on('error', () => r(false)); q.end(); }));
+
+    // ---- WebSocket：错误来源被拒 ----
+    const bad = await new Promise(r => { const w = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { Origin: 'http://evil.example' } }); w.on('open', () => { w.close(); r(false); }); w.on('error', () => r(true)); });
+    ok('拒绝外部网页的 WebSocket', bad);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { Origin: `http://127.0.0.1:${PORT}` } });
+    const msgs = [];
+    const waiters = [];
+    ws.on('message', raw => { const m = JSON.parse(raw); msgs.push(m); for (const w of [...waiters]) if (w.pred(m)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(m); } });
+    const waitFor = (pred, ms = 8000, label = '') => {
+      const hit = msgs.find(pred); if (hit) { msgs.splice(msgs.indexOf(hit), 1); return Promise.resolve(hit); }
+      return new Promise((resolve, reject) => { const w = { pred, resolve: m => { msgs.splice(msgs.indexOf(m), 1); clearTimeout(t); resolve(m); } }; const t = setTimeout(() => { waiters.splice(waiters.indexOf(w), 1); reject(new Error('超时：' + label)); }, ms); waiters.push(w); });
+    };
+    const sendj = m => ws.send(JSON.stringify(m));
+    await new Promise(r => ws.on('open', r));
+    const hosts = await waitFor(m => m.t === 'hosts', 3000, 'hosts');
+    ok('收到服务器清单', hosts.hosts.length === 4);
+    ok('密码不会发给浏览器', !JSON.stringify(hosts).includes('"password"') && hosts.hosts.find(h => h.name === 'saved-pw').hasPassword === true);
+
+    const st = await waitFor(m => m.t === 'status' && m.name === 'dead', 6000, 'probe dead');
+    ok('检测：不通的端口', st.s.st === 'down');
+    const st2 = await waitFor(m => m.t === 'status' && m.name === 'demo', 6000, 'probe demo');
+    ok('检测：可达', st2.s.st === 'ok' && st2.s.rtt >= 1);
+
+    // ---- 首次连接：确认指纹 + 输入密码 ----
+    sendj({ t: 'open', sid: 'a', name: 'demo', cols: 100, rows: 30 });
+    const hk = await waitFor(m => m.t === 'ask' && m.sid === 'a', 8000, 'hostkey ask');
+    ok('首次连接询问指纹', hk.kind === 'hostkey-new' && /^SHA256:/.test(hk.fp));
+    sendj({ t: 'answer', qid: hk.qid, value: true });
+    const pw = await waitFor(m => m.t === 'ask' && m.sid === 'a', 8000, 'password ask');
+    ok('询问密码（可保存）', pw.kind === 'password' && pw.canSave === true);
+    sendj({ t: 'answer', qid: pw.qid, value: { value: 'wrong', remember: false } });
+    const pw2 = await waitFor(m => m.t === 'ask' && m.sid === 'a', 8000, 'password retry');
+    ok('密码错误后重新询问', pw2.kind === 'password' && pw2.retry === true);
+    sendj({ t: 'answer', qid: pw2.qid, value: { value: 'demo', save: true } });
+    const con = await waitFor(m => m.t === 'state' && m.sid === 'a' && m.state !== 'connecting', 8000, 'connected');
+    ok('连接成功', con.state === 'connected', con.msg || '');
+    ok('连接信息含加密算法', con.infos && con.infos[0].cipher && con.infos[0].auth === '密码');
+    const cfgPath = path.join(tmp, 'config.json');
+    const savedHosts = await waitFor(m => m.t === 'hosts' && m.hosts.find(h => h.name === 'demo').hasPassword, 10000, 'password saved');
+    const cfg1 = fs.readFileSync(cfgPath, 'utf8');
+    const demoCfg = JSON.parse(cfg1).hosts.find(h => h.name === 'demo');
+    ok('勾选“保存密码”后加密保存', savedHosts && /^(dpapi|aes):/.test(demoCfg.passwordEnc || '') && !('password' in demoCfg), JSON.stringify({ ...demoCfg, passwordEnc: (demoCfg.passwordEnc || '').slice(0, 12) + '…' }));
+    sendj({ t: 'open', sid: 'a2', name: 'demo', cols: 80, rows: 24 });
+    const conA2 = await waitFor(m => (m.t === 'state' && m.sid === 'a2' && m.state !== 'connecting') || (m.t === 'ask' && m.sid === 'a2'), 10000, 'auto login');
+    ok('下次连接自动登录（不再询问）', conA2.t === 'state' && conA2.state === 'connected' && conA2.infos[0].auth === '已保存的密码', conA2.kind || '');
+    sendj({ t: 'close', sid: 'a2' });
+    sendj({ t: 'in', sid: 'a', d: 'whoami\r' });
+    let outText = '';
+    await waitFor(m => { if (m.t === 'out' && m.sid === 'a') outText += m.d; return /whoami\r?\n?\r?\n?demo/.test(outText.replace(/\x1b\[[0-9;]*m/g, '')); }, 5000, 'whoami output').catch(() => {});
+    ok('终端交互（whoami）', /demo/.test(outText.replace(/\x1b\[[0-9;]*m/g, '').split('whoami').pop() || ''));
+    const met = await waitFor(m => m.t === 'metrics' && m.name === 'demo' && m.m && m.m.cpu != null, 9000, 'metrics');
+    ok('实时指标', met.m.cpu >= 0 && met.m.mem > 0 && met.m.rx >= 0);
+    const tr = await waitFor(m => m.t === 'traffic', 3000, 'traffic');
+    ok('流量统计', tr.list.some(x => x.sid === 'a'));
+
+    // ---- 记住的密码 + 跳板 ----
+    sendj({ t: 'open', sid: 'b', name: 'inner', cols: 80, rows: 24 });
+    const con2 = await waitFor(m => (m.t === 'state' && m.sid === 'b' && m.state !== 'connecting') || (m.t === 'ask' && m.sid === 'b'), 10000, 'jump');
+    ok('经跳板连接（使用本次记住的密码，无需再问）', con2.t === 'state' && con2.state === 'connected' && con2.chain.join('>') === 'demo>inner', con2.kind || con2.msg || '');
+
+    // ---- 配置里保存的密码 ----
+    sendj({ t: 'open', sid: 'c', name: 'saved-pw', cols: 80, rows: 24 });
+    const con3 = await waitFor(m => (m.t === 'state' && m.sid === 'c' && m.state !== 'connecting') || (m.t === 'ask' && m.sid === 'c'), 10000, 'saved pw');
+    ok('使用配置里保存的密码', con3.t === 'state' && con3.state === 'connected');
+
+    // ---- 连接失败的中文提示 ----
+    sendj({ t: 'open', sid: 'd', name: 'dead', cols: 80, rows: 24 });
+    const e1 = await waitFor(m => m.t === 'state' && m.sid === 'd' && m.state === 'error', 8000, 'dead error');
+    ok('不通时给出中文原因', /连接被拒绝/.test(e1.msg), e1.msg);
+
+    // ---- 指纹变化被拦截 ----
+    const khFile = path.join(tmp, 'known_hosts.json');
+    const kh = JSON.parse(fs.readFileSync(khFile, 'utf8'));
+    kh[`127.0.0.1:${DEMO_PORT}`].fp = 'SHA256:fakefakefakefakefakefakefakefakefakefakefak';
+    fs.writeFileSync(khFile, JSON.stringify(kh));
+    sendj({ t: 'open', sid: 'e', name: 'demo', cols: 80, rows: 24 });
+    const chg = await waitFor(m => m.t === 'ask' && m.sid === 'e', 8000, 'changed ask');
+    ok('指纹变化时警告', chg.kind === 'hostkey-changed' && chg.old.startsWith('SHA256:fake'));
+    sendj({ t: 'answer', qid: chg.qid, value: false });
+    const e2 = await waitFor(m => m.t === 'state' && m.sid === 'e' && m.state === 'error', 8000, 'changed reject');
+    ok('拒绝后不连接', /指纹/.test(e2.msg), e2.msg);
+
+    // ---- 表单保存的密码加密；保存的密码失效时重新询问并覆盖 ----
+    sendj({ t: 'saveHost', host: { name: 'pw-wrong', host: '127.0.0.1', port: DEMO_PORT2, user: 'demo', auth: 'auto', password: 'wrongpw' } });
+    const svw = await waitFor(m => m.t === 'saved', 10000, 'save pw-wrong');
+    const cfg2 = JSON.parse(fs.readFileSync(cfgPath, 'utf8')).hosts.find(h => h.name === 'pw-wrong');
+    ok('表单里填的密码加密保存（无明文）', svw.ok && /^(dpapi|aes):/.test(cfg2.passwordEnc || '') && !('password' in cfg2) && !fs.readFileSync(cfgPath, 'utf8').includes('wrongpw'));
+    sendj({ t: 'open', sid: 'w', name: 'pw-wrong', cols: 80, rows: 24 });
+    const hkw = await waitFor(m => m.t === 'ask' && m.sid === 'w', 8000, 'hostkey w');
+    sendj({ t: 'answer', qid: hkw.qid, value: true });
+    const pww = await waitFor(m => m.t === 'ask' && m.sid === 'w', 12000, 'saved-wrong ask');
+    ok('已保存的密码不对时重新询问并说明原因', pww.kind === 'password' && pww.reason === 'saved-wrong');
+    sendj({ t: 'answer', qid: pww.qid, value: { value: 'demo', save: true } });
+    const conw = await waitFor(m => m.t === 'state' && m.sid === 'w' && m.state !== 'connecting', 10000, 'w connected');
+    let cfg3 = cfg2;
+    for (let i = 0; i < 100 && cfg3.passwordEnc === cfg2.passwordEnc; i++) { await sleep(200); cfg3 = JSON.parse(fs.readFileSync(cfgPath, 'utf8')).hosts.find(h => h.name === 'pw-wrong'); }
+    ok('用新密码覆盖保存', conw.state === 'connected' && cfg3.passwordEnc && cfg3.passwordEnc !== cfg2.passwordEnc, `state=${conw.state} ${conw.msg || ''} changed=${cfg3.passwordEnc !== cfg2.passwordEnc}`);
+    sendj({ t: 'close', sid: 'w' });
+
+    // ---- 服务器管理 ----
+    sendj({ t: 'saveHost', host: { name: 'new-one', host: '127.0.0.1', port: DEMO_PORT, user: 'demo', auth: 'auto', city: '大阪' } });
+    const sv = await waitFor(m => m.t === 'saved', 3000, 'save');
+    const h2 = await waitFor(m => m.t === 'hosts' && m.hosts.some(h => h.name === 'new-one'), 3000, 'hosts after save');
+    ok('添加服务器', sv.ok && h2.hosts.find(h => h.name === 'new-one').lat === 34.69);
+    sendj({ t: 'saveHost', host: { name: 'bad name', host: 'x' } });
+    const sv2 = await waitFor(m => m.t === 'saved', 3000, 'save bad');
+    ok('非法名称被拒绝', !sv2.ok && /空格/.test(sv2.msg));
+    sendj({ t: 'deleteHost', name: 'new-one' });
+    const dl = await waitFor(m => m.t === 'saved', 3000, 'delete');
+    ok('删除服务器', dl.ok && !JSON.parse(fs.readFileSync(path.join(tmp, 'config.json'), 'utf8')).hosts.some(h => h.name === 'new-one'));
+
+    // ---- 关闭会话 ----
+    sendj({ t: 'close', sid: 'a' });
+    await sleep(400);
+    const audit = fs.readdirSync(path.join(tmp, 'logs')).filter(f => f.startsWith('audit-'));
+    const auditText = audit.map(f => fs.readFileSync(path.join(tmp, 'logs', f), 'utf8')).join('');
+    ok('审计日志已写入', /连接 demo/.test(auditText) && /指纹变了/.test(auditText));
+    ok('审计日志不含密码和输入内容', !/"wrong"|wrongpw|whoami/.test(auditText) && !auditText.includes('dpapi:'));
+    // saved-pw 是专门测试“旧版明文密码仍兼容”的，除它之外不应有明文
+    ok('配置文件里没有明文密码', JSON.parse(fs.readFileSync(cfgPath, 'utf8')).hosts.filter(h => h.name !== 'saved-pw').every(h => !('password' in h)) && !fs.readFileSync(cfgPath, 'utf8').includes('wrongpw'));
+    ws.close();
+  } catch (e) {
+    ok('测试运行', false, e.message);
+  } finally {
+    for (const p of procs) p.kill();
+    await sleep(300);
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* */ }
+    const fail = results.filter(r => !r[1]).length;
+    console.log(`\n${results.length - fail}/${results.length} 通过`);
+    process.exit(fail ? 1 : 0);
+  }
+})();
