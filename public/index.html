@@ -100,21 +100,26 @@
             <button type="button" id="zoomOut" title="缩小">−</button>
             <button type="button" id="homeBtn" title="回到我的位置">⌂</button>
             <button type="button" id="spinBtn" title="暂停 / 继续自转">⟳</button>
+            <button type="button" id="placesBtn" title="显示 / 隐藏地名">文</button>
             <button type="button" id="mapMaxBtn" title="地图全屏 / 还原">⤢</button>
           </div>
           <button class="btn sm" id="maxBtn" type="button">终端最大化</button>
         </div>
       </div>
 
+      <div class="splitter" id="splitter" role="separator" aria-orientation="horizontal" tabindex="0" title="拖动调整地图和终端的高度，双击恢复默认"><i></i></div>
+
       <div class="panel term" id="term">
-        <div class="tabs" id="tabs" role="tablist"></div>
-        <div class="tbar" id="tbar">
-          <span class="path" id="tpath">未连接</span>
-          <span class="timer" id="timer" hidden></span>
-          <button class="btn sm" id="fontDown" type="button" title="缩小字体">A−</button>
-          <button class="btn sm" id="fontUp" type="button" title="放大字体">A+</button>
-          <button class="btn sm" id="bcBtn" type="button" aria-pressed="false" title="把键盘输入同时发到所有已连接的会话">广播</button>
-          <button class="btn sm" id="restoreBtn" type="button" hidden>显示地图</button>
+        <div class="thead">
+          <div class="tabs" id="tabs" role="tablist"></div>
+          <div class="tbar" id="tbar">
+            <span class="path" id="tpath">未连接</span>
+            <span class="timer" id="timer" hidden></span>
+            <button class="btn sm" id="fontDown" type="button" title="缩小字体">A−</button>
+            <button class="btn sm" id="fontUp" type="button" title="放大字体">A+</button>
+            <button class="btn sm" id="bcBtn" type="button" aria-pressed="false" title="把键盘输入同时发到所有已连接的会话">广播</button>
+            <button class="btn sm" id="restoreBtn" type="button" hidden>显示地图</button>
+          </div>
         </div>
         <div class="tbody" id="tbody">
           <div class="panes" id="panes"></div>

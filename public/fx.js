@@ -93,6 +93,15 @@
   }
   function star(ctx, r) { ctx.beginPath(); for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5 - Math.PI / 2, rr = i % 2 ? r * 0.45 : r; ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); } ctx.closePath(); ctx.fill(); }
   function heart(ctx, r) { ctx.beginPath(); ctx.moveTo(0, r * 0.35); ctx.bezierCurveTo(-r * 1.2, -r * 0.4, -r * 0.4, -r * 1.2, 0, -r * 0.45); ctx.bezierCurveTo(r * 0.4, -r * 1.2, r * 1.2, -r * 0.4, 0, r * 0.35); ctx.fill(); }
+  // 终端和打开的弹窗上不画前景花瓣（不挡文字）；区域每 300ms 更新一次
+  let quiet = [], quietAt = 0;
+  function quietRects(t) {
+    if (t - quietAt < 300) return quiet;
+    quietAt = t;
+    quiet = [];
+    document.querySelectorAll('.tbody, .modal-back:not([hidden]) .sheet').forEach(el => { const r = el.getBoundingClientRect(); if (r.width && r.height) quiet.push(r); });
+    return quiet;
+  }
   function fgLoop(t) {
     requestAnimationFrame(fgLoop);
     if (document.hidden) return;
@@ -100,6 +109,13 @@
     if (t - fgLast < 16) return;
     const dt = Math.min(100, t - (fgLast || t)); fgLast = t;
     fctx.clearRect(0, 0, innerWidth, innerHeight);
+    fctx.save();
+    const q = quietRects(t);
+    if (q.length) { fctx.beginPath(); fctx.rect(0, 0, innerWidth, innerHeight); for (const r of q) fctx.rect(r.left, r.top, r.width, r.height); fctx.clip('evenodd'); }
+    drawFront(t, dt);
+    fctx.restore();
+  }
+  function drawFront(t, dt) {
     const wd = wind(t);
     for (const p of front) { stepPetal(p, dt * 0.7, t, innerWidth, innerHeight, wd); drawPetal(fctx, p, t); }
     parts = parts.filter(p => (p.life -= p.decay) > 0);
@@ -117,6 +133,7 @@
   let lastTrail = 0;
   addEventListener('pointermove', e => {
     if (mode !== 'full' || e.pointerType === 'touch') return;
+    if (e.target.closest && e.target.closest('.tbody,.sheet')) return; // 终端和弹窗上不拖尾
     const now = performance.now(); if (now - lastTrail < 40) return; lastTrail = now;
     if (Math.random() < 0.55) spawn(petalPart(e.clientX, e.clientY, (Math.random() - 0.5) * 0.8, 0.2 + Math.random() * 0.5, 0.45 + Math.random() * 0.35, 0.018));
     else spawn({ k: 'star', x: e.clientX, y: e.clientY, vx: (Math.random() - 0.5) * 0.8, vy: (Math.random() - 0.5) * 0.8, g: 0.01, r: 2 + Math.random() * 2, rot: 0, vr: 0.05, life: 1, decay: 0.035, c: CONF[Math.floor(Math.random() * CONF.length)] });
@@ -138,7 +155,7 @@
   document.addEventListener('pointerdown', e => {
     if (mode === 'off' || e.button !== 0) return;
     const el = e.target;
-    if (el.closest && el.closest('button,input,select,textarea,.xterm,#globe,.hi,.tab,.modal-back,a')) return;
+    if (el.closest && el.closest('button,input,select,textarea,.xterm,#globe,.hi,.tab,.modal-back,a,.splitter,.thead')) return;
     for (let i = 0; i < 7; i++) spawn(petalPart(e.clientX, e.clientY, (Math.random() - 0.5) * 4, -1 - Math.random() * 2.5, 0.5 + Math.random() * 0.4, 0.014));
   });
 

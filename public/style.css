@@ -41,7 +41,7 @@ body{background:
   color:var(--fg);font-family:var(--f-ui);font-size:14px;overflow:hidden;
   /* 禁用浏览器默认的拖选、长按菜单、拖拽 */
   -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
-input,textarea,select,.xterm,.selectable,.fp code{-webkit-user-select:text;user-select:text}
+input,textarea,select,.selectable,.fp code{-webkit-user-select:text;user-select:text}
 ::selection{background:rgba(255,143,192,.35)}
 img,svg,a{-webkit-user-drag:none}
 button,input,select{font:inherit;color:inherit}
@@ -243,10 +243,16 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .cfgerr{margin:10px;padding:10px 12px;border-radius:var(--r-md);background:var(--coral-s);border:1px solid rgba(234,74,112,.35);color:var(--coral);font-size:12.5px;line-height:1.55}
 
 /* ---------- 中间：地球 + 终端 ---------- */
-.center{display:grid;grid-template-rows:minmax(200px,42%) minmax(0,1fr);gap:12px;min-height:0;min-width:0}
+.center{display:grid;grid-template-rows:var(--maph,36%) 10px minmax(0,1fr);min-height:0;min-width:0}
 .center.max,.center.mapmax{grid-template-rows:minmax(0,1fr)}
-.center.max .netmap{display:none}
-.center.mapmax .term{display:none}
+.center.max .netmap,.center.max .splitter{display:none}
+.center.mapmax .term,.center.mapmax .splitter{display:none}
+/* 拖动条：调整地图和终端的高度 */
+.splitter{position:relative;cursor:row-resize;display:grid;place-items:center;touch-action:none;outline:none}
+.splitter i{width:46px;height:4px;border-radius:99px;background:#f2b3cf;opacity:.55;transition:all .2s var(--spring)}
+.splitter:hover i,.splitter:focus-visible i,.splitter.drag i{width:90px;opacity:1;background:var(--grad-strong);box-shadow:0 0 10px rgba(240,96,158,.6)}
+.center.dragging{cursor:row-resize;user-select:none}
+.center.dragging #globe,.center.dragging .tbody{pointer-events:none}
 .netmap{overflow:hidden}
 #globe{position:absolute;inset:5px;border-radius:18px;overflow:hidden;background:#100820}
 #globe .cesium-viewer,#globe .cesium-widget{width:100%;height:100%}
@@ -278,8 +284,10 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .ov .btn{background:rgba(255,255,255,.82);backdrop-filter:blur(12px)}
 
 /* ---------- 终端（深梅子色，护眼 + 兼容服务器配色） ---------- */
-.tabs{display:flex;gap:5px;padding:10px 10px 8px;overflow-x:auto;flex:none;min-height:46px}
-.tab{display:flex;align-items:center;gap:7px;height:30px;padding:0 6px 0 12px;border-radius:99px;border:1px solid #f6d3e3;background:#fff;font-family:var(--f-mono);font-size:11.5px;color:var(--fg-2);white-space:nowrap;cursor:pointer;transition:all .2s var(--spring)}
+.thead{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 8px;flex:none;min-width:0}
+.tabs{display:flex;gap:5px;flex:1 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:none;display:flex;align-items:center;gap:7px;height:28px;padding:0 6px 0 12px;border-radius:99px;border:1px solid #f6d3e3;background:#fff;font-family:var(--f-mono);font-size:11.5px;color:var(--fg-2);white-space:nowrap;cursor:pointer;transition:all .2s var(--spring)}
 .tab:hover{color:var(--pink);transform:translateY(-1px)}
 .tab.on{color:#fff;border-color:transparent;background:var(--grad-strong);box-shadow:0 8px 16px -8px rgba(240,96,158,.9)}
 .tab.on .dot{border-color:#fff}
@@ -291,13 +299,13 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .tab.add{font-family:var(--f-ui);font-weight:800;color:var(--pink);border-style:dashed;border-color:#f2b3cf;padding:0 12px;background:transparent}
 .st-closed .dot,.st-error .dot{background:transparent}
 .st-error .dot{border-color:var(--coral)}
-.tbar{display:flex;align-items:center;gap:6px;padding:0 12px 8px;flex:none;flex-wrap:wrap}
-.path{font-family:var(--f-mono);font-size:11px;color:var(--muted);min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tbar{display:flex;align-items:center;gap:5px;flex:0 1 auto;min-width:0}
+.path{font-family:var(--f-mono);font-size:11px;color:var(--muted);min-width:0;flex:0 1 auto;max-width:300px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .path b{color:var(--pink);font-weight:700}
 .path .hop{color:var(--dim)}
 .timer{display:flex;align-items:center;gap:6px;margin-right:4px;padding:2px 10px;border-radius:99px;background:var(--mint-s);font-family:var(--f-display);font-size:11.5px;font-weight:600;color:var(--mint);font-variant-numeric:tabular-nums}
 .timer::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--mint);animation:blink 1.6s infinite}
-.tbody{position:relative;flex:1;min-height:0;margin:0 10px 10px;border-radius:var(--r-lg);background:var(--term);overflow:hidden;box-shadow:0 0 0 1.5px #f6c3da,inset 0 10px 30px rgba(0,0,0,.35),0 16px 30px -20px rgba(120,30,80,.8)}
+.tbody{position:relative;flex:1;min-height:0;margin:0 6px 6px;border-radius:var(--r-lg);background:var(--term);overflow:hidden;box-shadow:0 0 0 1.5px #f6c3da,inset 0 10px 30px rgba(0,0,0,.35),0 16px 30px -20px rgba(120,30,80,.8)}
 .tbody::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:4;background:repeating-linear-gradient(to bottom,transparent 0 2px,rgba(0,0,0,.1) 3px)}
 .tbody::before{content:"";position:absolute;left:0;right:0;height:120px;top:-120px;pointer-events:none;z-index:4;background:linear-gradient(to bottom,transparent,rgba(255,158,199,.07),transparent);animation:beam 9s linear infinite}
 @keyframes beam{to{top:100%}}
@@ -309,7 +317,7 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
   70%{transform:translate(-2px,0);clip-path:inset(62% 0 6% 0)}
   100%{transform:none;filter:none;clip-path:none}}
 .panes{position:absolute;inset:0}
-.pane{position:absolute;inset:0;padding:8px 6px 6px 12px}
+.pane{position:absolute;top:6px;right:4px;bottom:4px;left:10px;padding:0}
 .pane .xterm{height:100%}
 .pane .xterm-viewport{background:transparent!important}
 .empty{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto}
@@ -319,7 +327,7 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .empty ol{display:block;width:fit-content;margin:0 auto 12px;padding-left:22px;text-align:left;color:#ffe3ef}
 .empty b{color:#ff9ec7}
 .empty p{margin:0;font-size:11.5px}
-.bcbar{flex:none;display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 10px 10px;padding:7px 12px;border-radius:var(--r-md);background:#fff6df;border:1px solid #f5d58a;font-size:11.5px;font-weight:800;color:#a86d00}
+.bcbar{flex:none;display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 6px 6px;padding:7px 12px;border-radius:var(--r-md);background:#fff6df;border:1px solid #f5d58a;font-size:11.5px;font-weight:800;color:#a86d00}
 .bcbar .t{font-family:var(--f-mono);font-weight:400;padding:0 7px;border-radius:99px;background:#ffecb8}
 
 /* ---------- 主机情报 ---------- */
@@ -475,7 +483,9 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 @media (max-width:760px){
   .grid{grid-template-columns:minmax(0,1fr)}
   .hosts{height:320px}
-  .center{height:auto;grid-template-rows:320px 480px}
+  .center{height:auto;grid-template-rows:320px 10px 480px}
+  .thead{flex-wrap:wrap}
+  .tbar{flex-wrap:wrap}
   .center.max,.center.mapmax{grid-template-rows:560px}
   .search{max-width:none;flex-basis:100%;order:3}
   .bl,.tr{display:none}

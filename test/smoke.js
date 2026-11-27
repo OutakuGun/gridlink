@@ -59,6 +59,7 @@ function get(p, headers = {}) {
     ok('离线时没缓存的高清瓦片返回 404', (await get('/tiles/sat/9/400/200.jpg')).status === 404 && (await get('/tiles/dem/8/100/100.png')).status === 404);
     ok('瓦片参数越界被拒绝', (await get('/tiles/sat/3/99/0.jpg')).status === 404 && (await get('/tiles/xyz/0/0/0.jpg')).status !== 200);
     ok('地球引擎和国界数据', (await get('/vendor/cesium/Cesium.js')).status === 200 && (await get('/earth/borders.json')).status === 200 && (await get('/earth/labels.json')).body.includes('中国'));
+    ok('地名数据（城市 / 省州 / 山峰 / 海域）', await (async () => { const r = await get('/earth/places.json'); if (r.status !== 200) return false; const p = JSON.parse(r.body); return p.c.length > 5000 && p.a.length > 3000 && p.p.some(x => x[0] === '珠穆朗玛峰') && p.c.some(x => x[0] === '东京'); })());
     ok('地球引擎目录不能穿越', [403, 404].includes((await get('/vendor/cesium/..%2f..%2fconfig.json')).status));
     const geoMod = require(path.join(ROOT, 'lib', 'geo.js'));
     ok('内网 IP 识别', ['10.1.2.3', '192.168.1.5', '172.20.0.1', '127.0.0.1', '100.64.1.1', 'fd00::1'].every(geoMod.isPrivate) && !['8.8.8.8', '16.176.231.248', '2001:4860::8888'].some(geoMod.isPrivate));
@@ -80,7 +81,9 @@ function get(p, headers = {}) {
     await new Promise(r => ws.on('open', r));
     const hosts = await waitFor(m => m.t === 'hosts', 3000, 'hosts');
     ok('收到服务器清单', hosts.hosts.length === 4);
-    const geoHosts = await waitFor(m => m.t === 'hosts' && m.hosts.find(h => h.name === 'dead').geo.src === 'private', 6000, 'geo private').catch(() => null);
+    // 定位可能在连上之前就完成了（结果已经在第一份清单里），否则等后续的清单
+    const isDone = m => m.hosts.find(h => h.name === 'dead').geo.src === 'private';
+    const geoHosts = isDone(hosts) ? hosts : await waitFor(m => m.t === 'hosts' && isDone(m), 6000, 'geo private').catch(() => null);
     ok('位置：手动城市优先，内网 IP 不查询', geoHosts && geoHosts.hosts.find(h => h.name === 'demo').geo.src === 'manual' && geoHosts.hosts.find(h => h.name === 'inner').geo.src === 'manual');
     ok('密码不会发给浏览器',!JSON.stringify(hosts).includes('"password"') && hosts.hosts.find(h => h.name === 'saved-pw').hasPassword === true);
 

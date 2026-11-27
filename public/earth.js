@@ -14,7 +14,7 @@
     const C = window.Cesium;
     const api = { onSelect: null };
     const noop = () => {};
-    const stub = Object.assign(api, { setData: noop, focus: noop, toggleSpin: () => false, spinning: () => false, zoom: noop, home: noop, setOnline: noop });
+    const stub = Object.assign(api, { setData: noop, focus: noop, toggleSpin: () => false, spinning: () => false, zoom: noop, home: noop, setOnline: noop, setPlaces: noop });
     if (!C) { container.innerHTML = '<div class="globe-fail">地球引擎没有加载成功（vendor/cesium 缺失）</div>'; return stub; }
     const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
     let online = opts.online !== false;
@@ -78,7 +78,24 @@
     globe.tileCacheSize = 250;
     scene.fog.enabled = true;
     scene.screenSpaceCameraController.minimumZoomDistance = 600;
-    scene.screenSpaceCameraController.maximumZoomDistance = 3.6e7;
+    scene.screenSpaceCameraController.maximumZoomDistance = 6e7; // 实际上限由 refit() 按地图区大小设置
+    // 默认看到整个地球：按地图区的宽高比算相机高度（地图区通常又宽又矮，要按较窄的那个方向算）
+    const R_EARTH = 6378137;
+    function fitHeight() {
+      const w = scene.canvas.clientWidth, hh = scene.canvas.clientHeight;
+      if (!w || !hh) return 2.4e7;
+      const fov = camera.frustum.fov || Math.PI / 3, a = w / hh;
+      const fovx = a >= 1 ? fov : 2 * Math.atan(Math.tan(fov / 2) * a);
+      const fovy = a >= 1 ? 2 * Math.atan(Math.tan(fov / 2) / a) : fov;
+      return R_EARTH / Math.sin(Math.min(fovx, fovy) / 2 * 0.82) - R_EARTH; // 留一圈边，看得到大气光晕
+    }
+    let maxH = 3.6e7, userMoved = false;
+    function refit() {
+      maxH = Math.max(3.6e7, fitHeight() * 1.4);
+      scene.screenSpaceCameraController.maximumZoomDistance = maxH;
+      if (!userMoved && me) camera.setView({ destination: C.Cartesian3.fromDegrees(me.ll[0], me.ll[1], fitHeight()) });
+    }
+    new ResizeObserver(refit).observe(container);
     viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(C.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
     viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(C.ScreenSpaceEventType.LEFT_CLICK);
 
@@ -93,16 +110,66 @@
     const countryLabels = scene.primitives.add(new C.LabelCollection({ scene }));
     fetch('/earth/labels.json').then(r => r.json()).then(list => {
       for (const c of list) {
-        const far = c.a > 2e6 ? 2.6e7 : c.a > 5e5 ? 1.3e7 : c.a > 1e5 ? 6.5e6 : c.a > 2e4 ? 2.6e6 : 9e5;
+        const far = c.a > 2e6 ? 6e7 : c.a > 5e5 ? 1.5e7 : c.a > 1e5 ? 6.5e6 : c.a > 2e4 ? 2.6e6 : 9e5; // 大国看全貌时也显示
         countryLabels.add({
           position: C.Cartesian3.fromDegrees(c.lon, c.lat, 4000), text: c.n,
           font: `700 ${c.a > 5e5 ? 15 : 13}px ${FONT}`, fillColor: color('#fff6fd'), outlineColor: color('#3a1466', 0.9), outlineWidth: 4,
           style: C.LabelStyle.FILL_AND_OUTLINE, horizontalOrigin: C.HorizontalOrigin.CENTER, verticalOrigin: C.VerticalOrigin.CENTER,
-          distanceDisplayCondition: new C.DistanceDisplayCondition(0, far), scaleByDistance: new C.NearFarScalar(1.5e6, 1.05, 2.6e7, 0.72),
+          distanceDisplayCondition: new C.DistanceDisplayCondition(0, far), scaleByDistance: new C.NearFarScalar(1.5e6, 1.05, 4.5e7, 0.7),
           translucencyByDistance: new C.NearFarScalar(far * 0.7, 1, far, 0), disableDepthTestDistance: 2.5e6,
         });
       }
     }).catch(() => {});
+
+    /* ---------- 地名：城市、省州、山脉、山峰、海域（Natural Earth，公有领域） ----------
+       每个地名带“从哪一级开始显示”，换算成相机距离：越重要越早出现，快到距离时淡出 */
+    const placeLabels = scene.primitives.add(new C.LabelCollection({ scene }));
+    const placeDots = scene.primitives.add(new C.PointPrimitiveCollection());
+    const farOf = (z, base) => base / Math.pow(2, Math.max(0, z - 1));
+    const STY = {
+      cap: { font: `800 14px ${FONT}`, fill: '#fff0f7', out: '#4a1838', ow: 4 },
+      city: { font: `700 12px ${FONT}`, fill: '#ffffff', out: '#3a1530', ow: 3 },
+      admin: { font: `600 12px ${FONT}`, fill: '#e8dcff', out: '#2b1a4a', ow: 3 },
+      range: { font: `italic 700 12px ${FONT}`, fill: '#ffd9a8', out: '#3d2410', ow: 3 },
+      desert: { font: `italic 600 12px ${FONT}`, fill: '#fff0c8', out: '#3d2a10', ow: 3 },
+      other: { font: `600 11px ${FONT}`, fill: '#d9f3ff', out: '#123049', ow: 3 },
+      peak: { font: `700 11px ${FONT}`, fill: '#fff4d6', out: '#3d2410', ow: 3 },
+      sea: { font: `italic 600 13px ${FONT}`, fill: '#bfe9ff', out: '#0b2a4a', ow: 3 },
+    };
+    const colorCache = {};
+    const col = c => colorCache[c] || (colorCache[c] = color(c));
+    function addPlace(text, lon, lat, far, sty, h, dy) {
+      placeLabels.add({
+        position: C.Cartesian3.fromDegrees(lon, lat, h), text, font: sty.font,
+        fillColor: col(sty.fill), outlineColor: col(sty.out), outlineWidth: sty.ow, style: C.LabelStyle.FILL_AND_OUTLINE,
+        horizontalOrigin: C.HorizontalOrigin.CENTER, verticalOrigin: dy ? C.VerticalOrigin.BOTTOM : C.VerticalOrigin.CENTER,
+        pixelOffset: new C.Cartesian2(0, dy || 0),
+        distanceDisplayCondition: new C.DistanceDisplayCondition(0, far), translucencyByDistance: new C.NearFarScalar(far * 0.75, 1, far, 0),
+        disableDepthTestDistance: 2.5e6,
+      });
+    }
+    function addDot(lon, lat, far, capital) {
+      placeDots.add({
+        position: C.Cartesian3.fromDegrees(lon, lat, 3000), pixelSize: capital ? 7 : 4,
+        color: col(capital ? '#ff8fc0' : '#ffffff'), outlineColor: col(capital ? '#ffffff' : '#3a1530'), outlineWidth: capital ? 2 : 1.5,
+        distanceDisplayCondition: new C.DistanceDisplayCondition(0, far), disableDepthTestDistance: 2.5e6,
+      });
+    }
+    fetch('/earth/places.json').then(r => r.json()).then(P => {
+      const jobs = [];
+      for (const [n, lon, lat, z] of P.m || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 6e7), STY.sea, 0));
+      for (const [n, lon, lat, z] of P.a || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 3e7), STY.admin, 3000));
+      for (const [n, lon, lat, z, k] of P.g || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 4.2e7), k === 'm' ? STY.range : k === 'd' ? STY.desert : STY.other, 3000));
+      for (const [n, lon, lat, z, e] of P.p || []) jobs.push(() => addPlace(`▲ ${n} ${e}m`, lon, lat, farOf(z, 3e7), STY.peak, 6000));
+      for (const [n, lon, lat, z, cap] of P.c || []) jobs.push(() => { const far = farOf(z, 4.2e7); addDot(lon, lat, far, cap === 2); addPlace(n, lon, lat, far, cap === 2 ? STY.cap : STY.city, 3000, -8); });
+      let i = 0;
+      (function batch() { // 一万多个地名分批加，不卡页面
+        const end = Math.min(jobs.length, i + 700);
+        for (; i < end; i++) jobs[i]();
+        if (i < jobs.length) setTimeout(batch, 30);
+      })();
+    }).catch(() => {});
+    api.setPlaces = on => { placeLabels.show = on; placeDots.show = on; };
 
     /* ---------- 我 / 服务器 / 链路 ---------- */
     const nodes = new Map(); // name → { ent, lonlat }
@@ -160,8 +227,9 @@
       if (!me || me.key !== meKey) {
         if (meEnt) viewer.entities.remove(meEnt);
         meEnt = nodeEntity('m:me', m, '我 · ' + d.me.name, COL.me, true);
-        if (!me) camera.setView({ destination: C.Cartesian3.fromDegrees(m[0], m[1] - 8, 1.85e7) });
+        const firstTime = !me;
         me = { key: meKey, ll: m };
+        if (firstTime) refit(); // 第一次：以“我”为中心看整个地球
       }
       selected = d.selected;
       const pos = {};
@@ -238,7 +306,7 @@
     /* ---------- 交互 ---------- */
     let spin = !RM, idleAt = 0;
     const h = new C.ScreenSpaceEventHandler(scene.canvas);
-    const touch = () => { idleAt = performance.now(); };
+    const touch = () => { idleAt = performance.now(); userMoved = true; };
     ['pointerdown', 'wheel', 'touchstart'].forEach(ev => scene.canvas.addEventListener(ev, touch, { passive: true }));
     const nameAt = p => { const o = scene.pick(p); const id = o && o.id && o.id.id; return typeof id === 'string' && id.startsWith('h:') ? id.slice(2) : null; };
     h.setInputAction(e => { const n = nameAt(e.position); if (n && api.onSelect) api.onSelect(n); }, C.ScreenSpaceEventType.LEFT_CLICK);
@@ -261,6 +329,44 @@
         orientation: { heading: 0, pitch: C.Math.toRadians(-35), roll: 0 }, duration: 1.8,
       });
     }
+    // 滚轮 / 触摸板缩放：全部自己处理，朝鼠标所在的位置平滑缩放
+    //   鼠标滚轮：每格约 1.3 倍；触摸板双指上下滑动：同样处理
+    //   触摸板双指捏合：Chrome / Edge 会变成 Ctrl+滚轮，数值小，灵敏度调高；并阻止浏览器缩放整个网页
+    //   （触摸屏的双指捏合仍交给 Cesium 原生处理）
+    scene.screenSpaceCameraController.zoomEventTypes = [C.CameraEventType.RIGHT_DRAG, C.CameraEventType.PINCH];
+    const MIN_DIST = 400; // 最远距离 maxH 由 refit() 按地图区大小算
+    let zoomLog = 0, zoomX = 0, zoomY = 0;
+    container.addEventListener('wheel', e => {
+      e.preventDefault(); e.stopPropagation();
+      touch();
+      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+      const k = e.ctrlKey ? 0.012 : 0.0026;
+      zoomLog += Math.max(-1.2, Math.min(1.2, -e.deltaY * unit * k));
+      const r = scene.canvas.getBoundingClientRect();
+      zoomX = e.clientX - r.left; zoomY = e.clientY - r.top;
+    }, { passive: false, capture: true });
+    const tmpDir = new C.Cartesian3();
+    function zoomAtCursor(factor) {
+      const h = camera.positionCartographic.height;
+      if (factor < 1 && h > maxH) return;
+      const pos = new C.Cartesian2(zoomX, zoomY);
+      const ray = camera.getPickRay(pos);
+      const target = (ray && globe.pick(ray, scene)) || camera.pickEllipsoid(pos);
+      if (!target) { if (factor > 1) camera.zoomIn(h * (1 - 1 / factor)); else camera.zoomOut(h * (1 / factor - 1)); return; }
+      const dist = C.Cartesian3.distance(camera.positionWC, target);
+      let move = dist * (1 - 1 / factor);                    // 正数靠近，负数远离
+      if (move > 0) move = Math.min(move, dist - MIN_DIST);
+      if (move <= 0 && factor > 1) return;
+      C.Cartesian3.normalize(C.Cartesian3.subtract(target, camera.positionWC, tmpDir), tmpDir);
+      camera.move(tmpDir, move);
+    }
+    scene.preUpdate.addEventListener(() => {
+      if (Math.abs(zoomLog) < 1e-4) { zoomLog = 0; return; }
+      const step = zoomLog * (RM ? 1 : 0.28);                // 每帧走剩下的 28%，平滑停下
+      zoomLog -= step;
+      zoomAtCursor(Math.exp(step));
+    });
+
     scene.preUpdate.addEventListener((s, time) => {
       if (!spin || performance.now() - idleAt < 4000) return;
       if (camera.positionCartographic.height < 5e6) return;
@@ -277,7 +383,8 @@
     api.home = function () {
       touch();
       if (!me) return;
-      camera.flyTo({ destination: C.Cartesian3.fromDegrees(me.ll[0], me.ll[1] - 8, 1.85e7), orientation: { heading: 0, pitch: C.Math.toRadians(-90), roll: 0 }, duration: 1.6 });
+      userMoved = false; // 回到全貌后，地图区大小变了也会自动重新适配
+      camera.flyTo({ destination: C.Cartesian3.fromDegrees(me.ll[0], me.ll[1], fitHeight()), orientation: { heading: 0, pitch: C.Math.toRadians(-90), roll: 0 }, duration: 1.6 });
     };
     api.zoom = function (dir) { touch(); const hgt = camera.positionCartographic.height; if (dir > 0) camera.zoomIn(hgt * 0.45); else camera.zoomOut(hgt * 0.8); };
     api.toggleSpin = function () { spin = !spin; idleAt = 0; return spin; };

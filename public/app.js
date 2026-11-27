@@ -315,7 +315,10 @@
     const h = S.byName[name]; if (!h) return;
     if (!S.connected) { toast('后台服务未连接', true); return; }
     const sid = 's' + (++sidSeq) + '-' + Date.now().toString(36);
-    const pane = document.createElement('div'); pane.className = 'pane'; pane.hidden = true; panes.appendChild(pane);
+    // 新终端必须在可见的容器里初始化，否则量不到字符尺寸，行列数会停在默认的 80×24
+    for (const x of S.sessions) x.pane.hidden = true;
+    $('empty').hidden = true;
+    const pane = document.createElement('div'); pane.className = 'pane'; panes.appendChild(pane);
     const term = new window.Terminal({
       fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei", monospace', fontSize: S.font, lineHeight: 1.12,
       cursorBlink: true, cursorStyle: 'block', theme: THEME, scrollback: 8000, allowTransparency: true,
@@ -323,6 +326,7 @@
     });
     const fit = new window.FitAddon.FitAddon();
     term.loadAddon(fit); term.open(pane);
+    try { fit.fit(); } catch { /* 容器还没布局好时，activate 里会再适配一次 */ }
     const s = { sid, name, term, fit, pane, state: 'connecting', t0: Date.now(), info: null, chain: null, unread: false, rx: 0, tx: 0 };
     term.onData(d => input(s, d));
     term.onResize(({ cols, rows }) => wsSend({ t: 'resize', sid: s.sid, cols, rows }));
@@ -489,6 +493,43 @@
     if (!on && S.active) requestAnimationFrame(() => { try { S.active.fit.fit(); } catch { /* */ } });
   }
 
+  /* ---- 拖动条：调整地图和终端的高度（记住；双击恢复默认） ---- */
+  (() => {
+    const center = $('center'), bar = $('splitter');
+    const apply = px => {
+      const r = center.getBoundingClientRect();
+      const h = Math.max(120, Math.min(px, r.height - 180));
+      center.style.setProperty('--maph', h + 'px');
+      return h;
+    };
+    const saved = store.get('mapH', null);
+    if (saved) requestAnimationFrame(() => apply(saved));
+    let dragging = false, last = null;
+    bar.addEventListener('pointerdown', e => {
+      dragging = true; last = null;
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add('drag'); center.classList.add('dragging');
+      e.preventDefault();
+    });
+    bar.addEventListener('pointermove', e => { if (dragging) last = apply(e.clientY - center.getBoundingClientRect().top - 5); });
+    const end = () => {
+      if (!dragging) return;
+      dragging = false;
+      bar.classList.remove('drag'); center.classList.remove('dragging');
+      if (last) store.set('mapH', Math.round(last));
+      if (S.active) { try { S.active.fit.fit(); } catch { /* */ } }
+    };
+    bar.addEventListener('pointerup', end);
+    bar.addEventListener('pointercancel', end);
+    bar.addEventListener('dblclick', () => { center.style.removeProperty('--maph'); store.set('mapH', null); toast('已恢复默认高度'); });
+    bar.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      const h = apply($('netmap').getBoundingClientRect().height + (e.key === 'ArrowDown' ? 30 : -30));
+      store.set('mapH', Math.round(h));
+    });
+  })();
+
   /* ================= 地球 ================= */
   let globe = null;
   try { globe = window.Globe($('globe'), { online: true }); globe.onSelect = name => select(name); } catch (e) { console.error(e); }
@@ -496,6 +537,10 @@
   $('zoomOut').onclick = () => globe && globe.zoom(-1);
   $('homeBtn').onclick = () => globe && globe.home();
   $('mapMaxBtn').onclick = toggleMapMax;
+  let placesOn = store.get('places', true);
+  const applyPlaces = () => { if (globe && globe.setPlaces) globe.setPlaces(placesOn); $('placesBtn').setAttribute('aria-pressed', String(!placesOn)); };
+  $('placesBtn').onclick = () => { placesOn = !placesOn; store.set('places', placesOn); applyPlaces(); toast(placesOn ? '已显示地名' : '已隐藏地名'); };
+  applyPlaces();
   addEventListener('online', () => updateGlobe());
   addEventListener('offline', () => updateGlobe());
   function updateGlobe() {
@@ -921,7 +966,8 @@
   /* ================= 禁用浏览器默认行为（拖选、全选、长按、右键菜单、拖拽） ================= */
   const asEl = n => (n && n.nodeType === 1 ? n : n && n.parentElement);
   const editable = n => { const el = asEl(n); return !!(el && el.closest('input,textarea,select,[contenteditable="true"]')); };
-  const selectableZone = n => { const el = asEl(n); return !!(el && el.closest('.xterm,.selectable,.fp code,code,.target')); };
+  // 终端（.xterm）不在这里：它自己处理文字选择，浏览器原生选择会和它叠在一起
+  const selectableZone = n => { const el = asEl(n); return !!(el && el.closest('.selectable,.fp code,code,.target')); };
   document.addEventListener('contextmenu', e => {
     const el = asEl(e.target);
     if (el && el.closest('.pane')) return; // 终端自己处理：选中复制，没选中粘贴
@@ -939,6 +985,19 @@
       }, () => toast('浏览器没有允许读取剪贴板，请用 Ctrl+V', true));
     }
   });
+  // 触摸板双指捏合 = Ctrl+滚轮：地图里交给地球缩放；终端里调字号；其他地方不让浏览器缩放整个网页
+  let pinchAcc = 0;
+  document.addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    const el = asEl(e.target);
+    if (el && el.closest('#globe')) return; // 地球自己处理
+    e.preventDefault();
+    if (el && el.closest('.pane')) {
+      e.stopPropagation(); // 不让终端把它当成滚动
+      pinchAcc += e.deltaY * (e.deltaMode === 1 ? 40 : 1);
+      if (Math.abs(pinchAcc) >= 50) { setFont(S.font + (pinchAcc < 0 ? 1 : -1)); toast(`终端字号 ${S.font}`); pinchAcc = 0; }
+    }
+  }, { passive: false, capture: true });
   document.addEventListener('selectstart', e => { if (!editable(e.target) && !selectableZone(e.target)) e.preventDefault(); });
   document.addEventListener('dragstart', e => { if (!editable(e.target)) e.preventDefault(); });
   document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && !editable(e.target) && !selectableZone(e.target)) e.preventDefault(); });

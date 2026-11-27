@@ -104,6 +104,7 @@ npm run build:win
 - 地球引擎：CesiumJS 1.147.0（Apache-2.0），在 `vendor/cesium`，许可证见同目录下的 `LICENSE.md`。
 - 卫星图：Sentinel-2 cloudless 2016，© EOX IT Services GmbH，CC BY 4.0，内含经过处理的 Copernicus Sentinel 数据。程序自带 0～5 级离线底图（`public/earth/sat`，约 6 MB），可以用 `node tools/fetch-tiles.js 5` 重新下载。
 - 地形：AWS Terrain Tiles（Mapzen 开放数据，来源包括 SRTM、GMTED、ETOPO1 等）。
+- 地名：Natural Earth 1:10m（公有领域），包括城市 7342 个、省州 4605 个、山脉沙漠岛屿 1282 个、山峰 639 座、海域 295 个，自带中文名，部分是繁体。用 `node tools/build-places.js <geojson 目录>` 生成 `public/earth/places.json`。地图右下角的「文」按钮可以显示或隐藏地名。
 - 国界：Natural Earth 1:50m（公有领域，来自 world-atlas 包）。中文国名和中心点来自 world-countries 包（ODbL）。可以用 `tools/build-geo.js` 重新生成。
 - 字体：Fredoka 和 Nunito（SIL OFL），在 `public/fonts`。
 
