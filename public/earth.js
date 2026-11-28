@@ -26,27 +26,33 @@
       credit: new C.Credit('卫星图 Sentinel-2 cloudless 2016 © EOX IT Services（CC BY 4.0），含修改后的 Copernicus Sentinel 数据'),
     }), { brightness: 1.08, saturation: 1.15, contrast: 1.05, nightAlpha: 0.0 }); // 夜晚那一侧不显示白天的卫星图
     // 夜景：城市灯光（NASA Black Marble 2016），只在夜晚那一侧显示
-    // 加工成三层：① 月光下的陆地（暗蓝，能看出大陆轮廓）② 大片暖金色光晕 ③ 明亮的暖白灯芯
+    // 逐像素加工 NASA 夜景图（原图：灯光偏暖 R>B，陆地 / 海洋 / 冰雪偏蓝 B>R）：
+    //   ① 底色：月光下的大地，亮度压到统一的很暗范围（不同层级的瓦片亮度不一样，不压会拼出明暗色块；冰雪也不会发亮）
+    //   ② 灯光：只挑“偏暖且够亮”的像素，做成金色大光晕 + 内光晕 + 暖白灯芯
     function glowify(img) {
       const w = img.width, h = img.height, c = document.createElement('canvas');
       c.width = w; c.height = h;
-      const g = c.getContext('2d');
-      // ① 月光陆地：原图里暗暗的陆地提亮，再染成冷蓝色（海洋本来就接近黑色，保持黑）
-      g.filter = 'brightness(2.4) saturate(.35)';
+      const g = c.getContext('2d', { willReadFrequently: true });
       g.drawImage(img, 0, 0, w, h);
-      g.filter = 'none';
-      g.globalCompositeOperation = 'multiply';
-      g.fillStyle = '#5f86d6'; g.fillRect(0, 0, w, h);
+      let src;
+      try { src = g.getImageData(0, 0, w, h); } catch { return c; }
+      const d = src.data, lit = g.createImageData(w, h), L = lit.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], gr = d[i + 1], bl = d[i + 2], l = (r + gr + bl) / 3;
+        const warm = Math.min(1, Math.max(0, (r - bl - 4) / 22));        // 偏暖程度
+        const k = warm * Math.min(1, Math.max(0, (l - 38) / 160));        // 灯光强度 0~1
+        const base = l > 0 ? (26 * (1 - Math.exp(-l / 26))) / l * (1 - k) : 0; // 底色压缩系数
+        d[i] = r * base; d[i + 1] = gr * base; d[i + 2] = bl * base * 1.1;
+        L[i] = 255 * k; L[i + 1] = 190 * k; L[i + 2] = 96 * k; L[i + 3] = 255;
+      }
+      g.putImageData(src, 0, 0);
+      const lc = document.createElement('canvas'); lc.width = w; lc.height = h;
+      lc.getContext('2d').putImageData(lit, 0, 0);
       g.globalCompositeOperation = 'lighter';
-      // ② 光晕：大范围模糊 + 暖金色（先提亮再加对比，把陆地压掉，只留灯光周围）
-      g.filter = 'blur(5px) brightness(1.8) contrast(1.9) sepia(1) saturate(5) hue-rotate(-16deg)';
-      g.drawImage(img, 0, 0, w, h);
-      g.filter = 'blur(1.6px) brightness(1.7) contrast(1.8) sepia(1) saturate(3.5) hue-rotate(-8deg)';
-      g.drawImage(img, 0, 0, w, h);
-      // ③ 灯芯：清晰、偏暖白
-      g.filter = 'brightness(1.6) contrast(1.7) sepia(.45) saturate(2.2)';
-      g.drawImage(img, 0, 0, w, h);
-      g.filter = 'none';
+      g.filter = 'blur(5px) brightness(1.6)'; g.drawImage(lc, 0, 0); // 大光晕：城市群连成一片
+      g.filter = 'blur(1.5px) brightness(1.3)'; g.drawImage(lc, 0, 0); // 内光晕
+      g.filter = 'none'; g.drawImage(lc, 0, 0);                         // 灯芯（三层叠加后中心接近暖白）
+      g.globalCompositeOperation = 'source-over';
       return c;
     }
     // 包一层 requestImage：拿到 NASA 原图后先加工成发光的暖金色灯光，再交给地球
