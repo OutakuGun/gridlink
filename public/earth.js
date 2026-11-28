@@ -26,17 +26,25 @@
       credit: new C.Credit('卫星图 Sentinel-2 cloudless 2016 © EOX IT Services（CC BY 4.0），含修改后的 Copernicus Sentinel 数据'),
     }), { brightness: 1.08, saturation: 1.15, contrast: 1.05, nightAlpha: 0.0 }); // 夜晚那一侧不显示白天的卫星图
     // 夜景：城市灯光（NASA Black Marble 2016），只在夜晚那一侧显示
+    // 加工成三层：① 月光下的陆地（暗蓝，能看出大陆轮廓）② 大片暖金色光晕 ③ 明亮的暖白灯芯
     function glowify(img) {
       const w = img.width, h = img.height, c = document.createElement('canvas');
       c.width = w; c.height = h;
       const g = c.getContext('2d');
-      g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
-      g.globalCompositeOperation = 'lighter';
-      // 光晕：模糊 + 暖金色（contrast 把暗底压成纯黑，只留真正的灯光）
-      g.filter = 'blur(2.5px) contrast(2.4) brightness(1.9) sepia(1) saturate(5) hue-rotate(-14deg)';
+      // ① 月光陆地：原图里暗暗的陆地提亮，再染成冷蓝色（海洋本来就接近黑色，保持黑）
+      g.filter = 'brightness(2.4) saturate(.35)';
       g.drawImage(img, 0, 0, w, h);
-      // 灯光本身：清晰、偏暖白
-      g.filter = 'contrast(2) brightness(1.7) sepia(.55) saturate(2.6)';
+      g.filter = 'none';
+      g.globalCompositeOperation = 'multiply';
+      g.fillStyle = '#5f86d6'; g.fillRect(0, 0, w, h);
+      g.globalCompositeOperation = 'lighter';
+      // ② 光晕：大范围模糊 + 暖金色（先提亮再加对比，把陆地压掉，只留灯光周围）
+      g.filter = 'blur(5px) brightness(1.8) contrast(1.9) sepia(1) saturate(5) hue-rotate(-16deg)';
+      g.drawImage(img, 0, 0, w, h);
+      g.filter = 'blur(1.6px) brightness(1.7) contrast(1.8) sepia(1) saturate(3.5) hue-rotate(-8deg)';
+      g.drawImage(img, 0, 0, w, h);
+      // ③ 灯芯：清晰、偏暖白
+      g.filter = 'brightness(1.6) contrast(1.7) sepia(.45) saturate(2.2)';
       g.drawImage(img, 0, 0, w, h);
       g.filter = 'none';
       return c;
@@ -54,7 +62,7 @@
       };
       return p;
     }
-    const nightLayer = on => new C.ImageryLayer(nightProvider(on), { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 2.6 }); // 夜面会被光照压到约 30%，这里提亮补回来
+    const nightLayer = on => new C.ImageryLayer(nightProvider(on), { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 3.3 }); // 夜面会被光照压到 30%（×0.3），这里 ×3.3 补回到原亮度
     const W = 65, zeros = new Float32Array(W * W);
     const dcv = document.createElement('canvas'); dcv.width = dcv.height = 256;
     const dctx = dcv.getContext('2d', { willReadFrequently: true });
@@ -111,7 +119,9 @@
     globe.dynamicAtmosphereLighting = true;
     globe.dynamicAtmosphereLightingFromSun = true;
     globe.lightingFadeOutDistance = 1; globe.lightingFadeInDistance = 2;
-    globe.nightFadeOutDistance = 1; globe.nightFadeInDistance = 2;
+    // 不要“夜晚暗色大气”：Cesium 远看时会用暗色大气盖住夜面地表（以前设成 1/2 米时盖掉了 95%，城市灯光全被吞掉）。
+    // 把这段距离设到远超地球的尺度 → 夜面大气永远按“已照亮”处理，只是叠加在地表上，灯光完整保留。
+    globe.nightFadeOutDistance = 1e10; globe.nightFadeInDistance = 2e10;
     scene.verticalExaggeration = 1.6;
     globe.baseColor = color('#03070f');
     globe.showGroundAtmosphere = true;
