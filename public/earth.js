@@ -391,7 +391,8 @@
     let spin = !RM, idleAt = 0;
     // 有数据包在流动时才持续重绘（按需渲染模式下，动画要主动请求重绘）
     let liveArcs = 0;
-    (function tick() { requestAnimationFrame(tick); if (liveArcs && !document.hidden) scene.requestRender(); })();
+    let orbit = null; // 宣传演示：绕着某个点慢慢转
+    (function tick() { requestAnimationFrame(tick); if ((liveArcs || orbit) && !document.hidden) scene.requestRender(); })();
     const h = new C.ScreenSpaceEventHandler(scene.canvas);
     const touch = () => { idleAt = performance.now(); userMoved = true; };
     ['pointerdown', 'wheel', 'touchstart'].forEach(ev => scene.canvas.addEventListener(ev, touch, { passive: true }));
@@ -533,6 +534,29 @@
       if (dx) camera.rotateLeft(dx * k);
       if (dy) camera.rotateDown(dy * k);
     };
+    /* ---------- 宣传演示用（?promo=1 时 promo.js 调用） ---------- */
+    // 飞到某个经纬度；oblique 时斜着看（pitch 俯角），groundH 是目标点的大概地面高度（已含地形放大）
+    api.flyTo = function (lon, lat, height, o = {}) {
+      touch(); api.orbit(null);
+      return new Promise(res => {
+        const dur = o.duration || 2.5;
+        if (o.oblique) {
+          const gh = o.groundH || 0;
+          const back = height / Math.tan(C.Math.toRadians(o.pitch || 35)) / R_EARTH;
+          const dest = C.Cartesian3.fromDegrees(lon, lat - C.Math.toDegrees(back), height + gh);
+          const tgt = C.Cartesian3.fromDegrees(lon, lat, gh);
+          camera.flyTo({ destination: dest, orientation: aim(dest, tgt), duration: dur, complete: res, cancel: res });
+        } else camera.flyTo({ ...overviewAt(lon, lat, height), duration: dur, complete: res, cancel: res });
+      });
+    };
+    // 绕着 (lon, lat, h) 这个点慢慢转（rate：每帧弧度）；传 null 停止
+    api.orbit = function (lon, lat, h, rate) {
+      if (lon == null) { if (orbit) { orbit = null; camera.lookAtTransform(C.Matrix4.IDENTITY); } return; }
+      orbit = { rate: rate || 0.0012 };
+      camera.lookAtTransform(C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromDegrees(lon, lat, h || 0)));
+    };
+    scene.preUpdate.addEventListener(() => { if (orbit) { idleAt = performance.now(); camera.rotate(C.Cartesian3.UNIT_Z, orbit.rate); } });
+    api.setSpin = function (on) { spin = !!on; idleAt = 0; };
     return api;
   };
 })();

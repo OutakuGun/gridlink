@@ -1062,4 +1062,10 @@
   function renderAll() { renderHosts(); renderIntel(); renderTabs(); updateKpis(); updateGlobe(); renderTicker(); }
   renderTabs();
   connectWs();
+
+  // 宣传视频演示（npm run promo 打开的 ?promo=1 页面）：把演示脚本需要用到的函数交给 promo.js
+  if (/[?&]promo=1(&|$)/.test(location.search)) {
+    window.GLP = { S, $, openSession, closeTab, input, activate, setBroadcast, openPalette, select, toggleMax, toggleMapMax, openForm, openSettings, toast, globe: () => globe, fx, astroSay };
+    const sc = document.createElement('script'); sc.src = 'promo.js'; document.body.appendChild(sc);
+  }
 })();

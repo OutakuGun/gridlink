@@ -8,6 +8,7 @@
     "start": "node server.js",
     "dev": "node server.js",
     "demo-server": "node demo/demo-server.js",
+    "promo": "node demo/promo.js",
     "test": "node test/smoke.js",
     "build:win": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\installer\\build-win.ps1"
   },

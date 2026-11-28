@@ -181,7 +181,7 @@
     '地球是按现在的时间显示白天和黑夜的，转到黑夜那一边，能看到城市灯火通明',
     '登录时勾选「保存密码」，下次就会自动登录，密码会用 Windows 账户加密',
   ];
-  let tipIdx = 0, sayTimer = 0, typeTimer = 0, nextTipAt = performance.now() + 2500, speaking = false;
+  let tipsOn = true, tipIdx = 0, sayTimer = 0, typeTimer = 0, nextTipAt = performance.now() + 2500, speaking = false;
   function nextTip() { say(TIPS[tipIdx % TIPS.length]); tipIdx++; }
   function say(text, m, ms) {
     clearTimeout(sayTimer); clearInterval(typeTimer);
@@ -225,7 +225,7 @@
     depth = flying ? 0.5 + 0.5 * Math.sin(now / 1000 * 0.11 + 1.3) : 1;
     depthScale = 0.55 + 0.45 * depth;
     if (moodUntil && now > moodUntil && mood !== 'idle') setMood('idle', 0);
-    if (!speaking && now > nextTipAt) nextTip();
+    if (tipsOn && !speaking && now > nextTipAt) nextTip();
 
     // 飞行：朝目标慢慢转向；说话或被鼠标停住时悬停
     if (flying) {
@@ -288,5 +288,6 @@
   window.Astro = {
     say: (text, m, ms) => say(text, m, ms),
     mood: (m, ms) => setMood(m, ms),
+    tips: on => { tipsOn = !!on; }, // 宣传演示时关掉自动提示
   };
 })();

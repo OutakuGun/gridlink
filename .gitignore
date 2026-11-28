@@ -14,3 +14,5 @@ secret.key
 # 地图瓦片缓存、IP 定位缓存（本机数据）
 tile-cache/
 geo-cache.json
+# 宣传演示自动生成的数据
+demo/promo-data/

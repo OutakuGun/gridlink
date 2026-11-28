@@ -62,6 +62,7 @@ function get(p, headers = {}) {
     ok('地球引擎和国界数据', (await get('/vendor/cesium/Cesium.js')).status === 200 && (await get('/earth/borders.json')).status === 200 && (await get('/earth/labels.json')).body.includes('中国'));
     ok('地名数据（城市 / 省州 / 山峰 / 海域）', await (async () => { const r = await get('/earth/places.json'); if (r.status !== 200) return false; const p = JSON.parse(r.body); return p.c.length > 5000 && p.a.length > 3000 && p.p.some(x => x[0] === '珠穆朗玛峰') && p.c.some(x => x[0] === '东京'); })());
     ok('3D 小 G（three.js + astro.js）', (await get('/vendor/three/three.min.js')).status === 200 && (await get('/astro.js')).body.includes('window.Astro'));
+    ok('宣传演示脚本（promo.js 可访问，app.js 只在 ?promo=1 时加载）', (await get('/promo.js')).body.includes('window.GLP') && (await get('/app.js')).body.includes('promo=1'));
     ok('three 目录不能穿越', [403, 404].includes((await get('/vendor/three/..%2f..%2fconfig.json')).status));
     ok('地球引擎目录不能穿越', [403, 404].includes((await get('/vendor/cesium/..%2f..%2fconfig.json')).status));
     const geoMod = require(path.join(ROOT, 'lib', 'geo.js'));
