@@ -125,12 +125,15 @@
     globe.dynamicAtmosphereLighting = true;
     globe.dynamicAtmosphereLightingFromSun = true;
     globe.lightingFadeOutDistance = 1; globe.lightingFadeInDistance = 2;
-    // 不要“夜晚暗色大气”：Cesium 远看时会用暗色大气盖住夜面地表（以前设成 1/2 米时盖掉了 95%，城市灯光全被吞掉）。
-    // 把这段距离设到远超地球的尺度 → 夜面大气永远按“已照亮”处理，只是叠加在地表上，灯光完整保留。
-    globe.nightFadeOutDistance = 1e10; globe.nightFadeInDistance = 2e10;
+    // 地面大气的两个距离（Cesium 源码确认过）：
+    //   · 相机距离 > nightFadeOutDistance 时散射逐像素计算，否则按瓦片顶点计算
+    //     （按顶点算时大瓦片跨过晨昏线，白天的亮蓝会被插值到夜面，拼成淡蓝色方块）→ 设成 1 米，永远逐像素
+    //   · 夜面“已照亮”程度 = clamp((距离 - InDistance) / (OutDistance - InDistance), 0.05, 1)
+    //     （为 0.05 时夜面地表 95% 被暗色大气替换，城市灯光就看不见了）→ InDistance 设成 0.5，结果永远是 1，灯光完整保留
+    globe.nightFadeOutDistance = 1; globe.nightFadeInDistance = 0.5;
     scene.verticalExaggeration = 1.6;
     globe.baseColor = color('#03070f');
-    globe.showGroundAtmosphere = true;
+    globe.showGroundAtmosphere = true; // 白天一侧的蓝色大气感
     globe.atmosphereHueShift = 0; globe.atmosphereSaturationShift = 0.05;
     if (scene.skyAtmosphere) { scene.skyAtmosphere.hueShift = 0; scene.skyAtmosphere.saturationShift = 0.1; scene.skyAtmosphere.brightnessShift = 0; } // 自然的蓝色大气
     globe.depthTestAgainstTerrain = false;
