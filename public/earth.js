@@ -64,7 +64,14 @@
       const orig = p.requestImage.bind(p);
       p.requestImage = (x, y, level, request) => {
         const r = orig(x, y, level, request);
-        return r && Promise.resolve(r).then(img => (img ? glowify(img) : img));
+        // 注意方向：Cesium 拿到的是解码时已经上下翻转好的 ImageBitmap（WebGL 上传 ImageBitmap 时不再翻转）。
+        // 加工后的画布如果直接交回去，Cesium 会按普通图片再翻一次 → 每块瓦片上下颠倒，灯光错位、拼出空白。
+        // 所以加工完再转回同样方向的 ImageBitmap，和原图走完全一样的路径。
+        return r && Promise.resolve(r).then(img => {
+          if (!img) return img;
+          const c = glowify(img);
+          return (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap && window.createImageBitmap) ? createImageBitmap(c) : c;
+        });
       };
       return p;
     }
