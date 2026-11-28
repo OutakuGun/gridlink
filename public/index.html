@@ -15,29 +15,11 @@
 <div class="app">
   <header class="top">
     <div class="brand">
-      <svg class="mascot" viewBox="0 0 64 64" data-mood="idle" aria-hidden="true">
-        <defs>
-          <linearGradient id="mgBody" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffa3e4"/><stop offset="1" stop-color="#9d87ff"/></linearGradient>
-          <radialGradient id="mgAnt"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#62e6ff"/></radialGradient>
-        </defs>
-        <g class="m-all">
-          <line x1="32" y1="13" x2="32" y2="6" stroke="#d4c6ff" stroke-width="2.4" stroke-linecap="round"/>
-          <circle class="m-ant" cx="32" cy="5.5" r="3.8" fill="url(#mgAnt)"/>
-          <path d="M13 23 L10 9.5 L22.5 16.5 Z" fill="url(#mgBody)"/>
-          <path d="M51 23 L54 9.5 L41.5 16.5 Z" fill="url(#mgBody)"/>
-          <rect x="7" y="14" width="50" height="41" rx="19" fill="url(#mgBody)"/>
-          <rect x="13.5" y="21" width="37" height="26" rx="12" fill="#1c1145"/>
-          <g class="m-eyes">
-            <g class="m-eye"><ellipse cx="25" cy="33.5" rx="3.7" ry="4.7" fill="#6dffc8"/><circle cx="26.3" cy="31.6" r="1.3" fill="#fff"/></g>
-            <g class="m-eye"><ellipse cx="39" cy="33.5" rx="3.7" ry="4.7" fill="#6dffc8"/><circle cx="40.3" cy="31.6" r="1.3" fill="#fff"/></g>
-          </g>
-          <g class="m-happy" fill="none" stroke="#6dffc8" stroke-width="2.6" stroke-linecap="round"><path d="M21 35 q4 -6 8 0"/><path d="M35 35 q4 -6 8 0"/></g>
-          <g class="m-sad" fill="none" stroke="#ff9ec7" stroke-width="2.4" stroke-linecap="round"><path d="M21.5 31.5 l7 4 M21.5 35.5 l7 -4"/><path d="M35.5 31.5 l7 4 M35.5 35.5 l7 -4"/></g>
-          <path class="m-mouth" d="M29.5 40.5 q2.5 2.4 5 0" fill="none" stroke="#ff9ee0" stroke-width="1.9" stroke-linecap="round"/>
-          <ellipse cx="18.5" cy="41" rx="2.7" ry="1.6" fill="#ff7ad9" opacity=".75"/>
-          <ellipse cx="45.5" cy="41" rx="2.7" ry="1.6" fill="#ff7ad9" opacity=".75"/>
-          <path class="m-heart" d="M50 9 c-2-3-6-1-5 2 c.5 2 5 5 5 5 s4.5-3 5-5 c1-3-3-5-5-2z" fill="#ff7ad9"/>
-        </g>
+      <svg class="mark" viewBox="0 0 40 40" aria-hidden="true">
+        <defs><linearGradient id="mk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8ff4ff"/><stop offset="1" stop-color="#3d7bff"/></linearGradient></defs>
+        <circle cx="20" cy="20" r="8.5" fill="url(#mk)"/>
+        <ellipse cx="20" cy="20" rx="17" ry="6.5" fill="none" stroke="#5cf2ff" stroke-width="1.6" transform="rotate(-24 20 20)" opacity=".85"/>
+        <circle cx="34.6" cy="13.5" r="2.2" fill="#ffffff"/>
       </svg>
       <div>
         <div class="logo">GRIDLINK<i class="spark" aria-hidden="true"></i></div>
@@ -83,58 +65,41 @@
     </aside>
 
     <section class="center" id="center">
-      <div class="panel netmap" id="netmap">
-        <div id="globe" aria-label="真实地球：拖动旋转，滚轮缩放，双击飞过去看地形，点击服务器选中"></div>
-        <div class="ov tl"><h2>全球拓扑</h2><span class="en">滚轮缩放 · 双击飞过去看山</span></div>
-        <div class="ov tr" id="meshStats"></div>
-        <div class="ov bl">
-          <span class="mapchip" id="mapChip">离线底图</span>
-          <span><i class="lg live"></i>已连接</span>
-          <span><i class="lg ok"></i>可达</span>
-          <span><i class="lg down"></i>不通</span>
-          <span><i class="lg unk"></i>未检测</span>
-        </div>
+      <!-- 地球铺满整个中间区域，地图信息和终端都浮在它上面 -->
+      <div id="globe" aria-label="真实地球：拖动旋转，滚轮缩放，双击飞过去看地形，点击服务器选中"></div>
+      <div class="netmap" id="netmap">
+        <div id="meshStats" hidden></div>
         <div class="ov br">
           <div class="mctl" role="group" aria-label="地图操作">
+            <span class="mapchip" id="mapChip" title="离线底图"></span>
             <button type="button" id="zoomIn" title="放大">＋</button>
             <button type="button" id="zoomOut" title="缩小">−</button>
-            <button type="button" id="homeBtn" title="回到我的位置">⌂</button>
+            <button type="button" id="homeBtn" title="回到我的位置（看全貌）">⌂</button>
             <button type="button" id="spinBtn" title="暂停 / 继续自转">⟳</button>
             <button type="button" id="placesBtn" title="显示 / 隐藏地名">文</button>
             <button type="button" id="mapMaxBtn" title="地图全屏 / 还原">⤢</button>
+            <button type="button" id="maxBtn" title="终端最大化">▤</button>
           </div>
-          <button class="btn sm" id="maxBtn" type="button">终端最大化</button>
         </div>
       </div>
 
       <div class="splitter" id="splitter" role="separator" aria-orientation="horizontal" tabindex="0" title="拖动调整地图和终端的高度，双击恢复默认"><i></i></div>
 
-      <div class="panel term" id="term">
+      <div class="term" id="term">
         <div class="thead">
           <div class="tabs" id="tabs" role="tablist"></div>
-          <div class="tbar" id="tbar">
-            <span class="path" id="tpath">未连接</span>
-            <span class="timer" id="timer" hidden></span>
-            <button class="btn sm" id="fontDown" type="button" title="缩小字体">A−</button>
-            <button class="btn sm" id="fontUp" type="button" title="放大字体">A+</button>
-            <button class="btn sm" id="bcBtn" type="button" aria-pressed="false" title="把键盘输入同时发到所有已连接的会话">广播</button>
-            <button class="btn sm" id="restoreBtn" type="button" hidden>显示地图</button>
-          </div>
+          <span class="timer" id="timer" hidden></span>
+        </div>
+        <div class="tbar" id="tbar">
+          <span class="path" id="tpath" hidden>未连接</span>
+          <button class="btn sm" id="fontUp" type="button" title="放大字体">A+</button>
+          <button class="btn sm" id="fontDown" type="button" title="缩小字体">A−</button>
+          <button class="btn sm" id="bcBtn" type="button" aria-pressed="false" title="广播：键盘输入同时发到所有已连接的会话">⇶</button>
+          <button class="btn sm" id="restoreBtn" type="button" title="显示地图" hidden>◱</button>
         </div>
         <div class="tbody" id="tbody">
           <div class="panes" id="panes"></div>
-          <div class="empty" id="empty">
-            <div class="empty-in">
-              <svg class="mascot big" viewBox="0 0 64 64" data-mood="idle" aria-hidden="true"><use href="#none"/></svg>
-              <div class="hello">嗨，我是小 G</div>
-              <ol>
-                <li>点左上角 <b>＋ 添加</b>，填好服务器地址和用户名</li>
-                <li><b>双击</b>服务器（或选中后按 Enter）打开终端</li>
-                <li>第一次连接时核对<b>主机指纹</b>，再输入密码或用私钥</li>
-              </ol>
-              <p>选中文字右键复制，没选中时右键粘贴 · Ctrl+Shift+C / V 也可以</p>
-            </div>
-          </div>
+          <div class="empty" id="empty" hidden></div>
         </div>
         <div class="bcbar" id="bcbar" hidden></div>
       </div>
@@ -148,9 +113,12 @@
     </aside>
   </main>
 
+  <!-- 小 G：在地球之上、文字之下（飞到文字那里时从后面穿过） -->
+  <canvas id="astro"></canvas>
   <footer class="bot"><div class="ticker"><div class="track" id="track"></div></div></footer>
 </div>
 <canvas id="fxfg" aria-hidden="true"></canvas>
+<div class="say" id="astroSay" hidden></div>
 
 <div class="offline" id="offline" hidden>后台服务已断开，正在重连…（如果已经退出了 GRIDLINK，请从开始菜单重新打开）</div>
 
@@ -351,7 +319,9 @@
 <script src="/vendor/cesium/Cesium.js"></script>
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/xterm-addon-fit.js"></script>
+<script src="/vendor/three/three.min.js"></script>
 <script src="/fx.js"></script>
+<script src="/astro.js"></script>
 <script src="/earth.js"></script>
 <script src="/app.js"></script>
 </body>

@@ -1,6 +1,6 @@
 # GRIDLINK —— SSH 管理平台
 
-樱花主题的本机 SSH 管理工具：浏览器里的真实终端（xterm.js）＋ 可缩放到山地细节的真实地球（CesiumJS）＋ 实时指标 ＋ 审计流，还有吉祥物「小 G」和樱花飘落特效。
+深空主题的本机 SSH 管理工具（整个屏幕是宇宙，地球铺满中间、终端浮在地球上，按当前时间实时显示昼夜）：浏览器里的真实终端（xterm.js）＋ 可缩放到山地细节的真实地球（CesiumJS）＋ 实时指标 ＋ 审计流，还有吉祥物「小 G」和樱花飘落特效。
 后台只监听 `127.0.0.1:3200`。断网也能用（内置离线底图）；联网时才会访问下面「联网说明」里列出的服务。
 
 ## 运行（开发）
@@ -92,6 +92,7 @@ npm run build:win
 | 用途 | 服务 | 发出去的内容 |
 |---|---|---|
 | 高清卫星图 | tiles.maps.eox.at（Sentinel-2 cloudless 2016） | 正在看的地图瓦片编号 |
+| 夜景城市灯光 | gibs.earthdata.nasa.gov（NASA） | 正在看的夜景瓦片编号 |
 | 3D 地形 | s3.amazonaws.com/elevation-tiles-prod | 正在看的地形瓦片编号 |
 | 服务器位置 | ipwho.is（失败时用 ipapi.co） | 服务器的**公网 IP**（内网 IP 不发） |
 | 我的位置 | ipwho.is（失败时用 ipapi.co） | 不额外发送任何内容，对方只能看到本机的公网出口 IP |
@@ -103,10 +104,17 @@ npm run build:win
 
 - 地球引擎：CesiumJS 1.147.0（Apache-2.0），在 `vendor/cesium`，许可证见同目录下的 `LICENSE.md`。
 - 卫星图：Sentinel-2 cloudless 2016，© EOX IT Services GmbH，CC BY 4.0，内含经过处理的 Copernicus Sentinel 数据。程序自带 0～5 级离线底图（`public/earth/sat`，约 6 MB），可以用 `node tools/fetch-tiles.js 5` 重新下载。
+- 夜景城市灯光：NASA VIIRS Black Marble 2016（公有领域），自带 0～3 级离线瓦片（`public/earth/night`，约 2 MB），联网时最高到 8 级；用 `node tools/fetch-tiles.js 3 night` 重新下载。
 - 地形：AWS Terrain Tiles（Mapzen 开放数据，来源包括 SRTM、GMTED、ETOPO1 等）。
 - 地名：Natural Earth 1:10m（公有领域），包括城市 7342 个、省州 4605 个、山脉沙漠岛屿 1282 个、山峰 639 座、海域 295 个，自带中文名，部分是繁体。用 `node tools/build-places.js <geojson 目录>` 生成 `public/earth/places.json`。地图右下角的「文」按钮可以显示或隐藏地名。
 - 国界：Natural Earth 1:50m（公有领域，来自 world-atlas 包）。中文国名和中心点来自 world-countries 包（ODbL）。可以用 `tools/build-geo.js` 重新生成。
 - 字体：Fredoka 和 Nunito（SIL OFL），在 `public/fonts`。
+
+## 小 G 和终端里的地球
+
+- 小 G 是一个 3D 太空人，会在整个屏幕里飞来飞去，用气泡说操作提示；连接中、连上、失败、保存密码时也会说话、做动作。点它一下会翻跟头，再说下一句。
+- 地球铺满整个屏幕，所有信息都浮在上面。在终端上也能转地球：按住右键拖动、按住 Alt 用左键拖动，或者在触摸板上两指左右滑；只单击右键仍然是复制/粘贴。
+- 3D 引擎：three.js 0.160.0（MIT），复用 robot-web 里的 `three.min.js`，放在 `vendor/three`。
 
 ## 界面特效
 

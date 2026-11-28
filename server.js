@@ -68,7 +68,7 @@ const server = http.createServer((req, res) => {
   if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
   if (VENDOR[p]) { serveFile(res, path.join(P.APP, VENDOR[p])); return; }
   // 地图瓦片：离线底图 → 缓存 → 联网下载
-  const tm = /^\/tiles\/(sat|dem)\/(\d+)\/(\d+)\/(\d+)\.(jpg|png)$/.exec(p);
+  const tm = /^\/tiles\/(sat|dem|night)\/(\d+)\/(\d+)\/(\d+)\.(jpg|png)$/.exec(p);
   if (tm) {
     tiles.getTile(tm[1], +tm[2], +tm[3], +tm[4], mapsOnline).then(t => {
       if (!t) { res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return; }
@@ -77,10 +77,12 @@ const server = http.createServer((req, res) => {
     }, () => { res.writeHead(500); res.end(); });
     return;
   }
-  // 地球引擎（Cesium，本地文件）
-  if (p.startsWith('/vendor/cesium/')) {
-    const f = path.resolve(P.VENDOR, 'cesium', '.' + p.slice('/vendor/cesium'.length));
-    if (!f.startsWith(path.join(P.VENDOR, 'cesium') + path.sep)) { res.writeHead(403); res.end(); return; }
+  // 本地第三方库：地球引擎 Cesium、3D 太空人 three.js
+  const vm = /^\/vendor\/(cesium|three)\//.exec(p);
+  if (vm) {
+    const base = path.join(P.VENDOR, vm[1]);
+    const f = path.resolve(base, '.' + p.slice(vm[0].length - 1));
+    if (!f.startsWith(base + path.sep)) { res.writeHead(403); res.end(); return; }
     serveFile(res, f, 'public, max-age=86400');
     return;
   }

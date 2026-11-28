@@ -56,10 +56,13 @@ function get(p, headers = {}) {
     ok('拒绝非本机 Host', (await get('/', { Host: 'evil.example:3299' })).status === 403);
     // ---- 地图 ----
     ok('离线底图瓦片', (await get('/tiles/sat/0/0/0.jpg')).status === 200 && (await get('/tiles/sat/5/27/12.jpg')).status === 200);
+    ok('离线夜景瓦片（城市灯光）', (await get('/tiles/night/0/0/0.png')).status === 200 && (await get('/tiles/night/3/6/2.png')).status === 200 && (await get('/tiles/night/9/1/1.png')).status === 404);
     ok('离线时没缓存的高清瓦片返回 404', (await get('/tiles/sat/9/400/200.jpg')).status === 404 && (await get('/tiles/dem/8/100/100.png')).status === 404);
     ok('瓦片参数越界被拒绝', (await get('/tiles/sat/3/99/0.jpg')).status === 404 && (await get('/tiles/xyz/0/0/0.jpg')).status !== 200);
     ok('地球引擎和国界数据', (await get('/vendor/cesium/Cesium.js')).status === 200 && (await get('/earth/borders.json')).status === 200 && (await get('/earth/labels.json')).body.includes('中国'));
     ok('地名数据（城市 / 省州 / 山峰 / 海域）', await (async () => { const r = await get('/earth/places.json'); if (r.status !== 200) return false; const p = JSON.parse(r.body); return p.c.length > 5000 && p.a.length > 3000 && p.p.some(x => x[0] === '珠穆朗玛峰') && p.c.some(x => x[0] === '东京'); })());
+    ok('3D 小 G（three.js + astro.js）', (await get('/vendor/three/three.min.js')).status === 200 && (await get('/astro.js')).body.includes('window.Astro'));
+    ok('three 目录不能穿越', [403, 404].includes((await get('/vendor/three/..%2f..%2fconfig.json')).status));
     ok('地球引擎目录不能穿越', [403, 404].includes((await get('/vendor/cesium/..%2f..%2fconfig.json')).status));
     const geoMod = require(path.join(ROOT, 'lib', 'geo.js'));
     ok('内网 IP 识别', ['10.1.2.3', '192.168.1.5', '172.20.0.1', '127.0.0.1', '100.64.1.1', 'fd00::1'].every(geoMod.isPrivate) && !['8.8.8.8', '16.176.231.248', '2001:4860::8888'].some(geoMod.isPrivate));

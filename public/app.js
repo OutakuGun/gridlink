@@ -9,6 +9,7 @@
   const fmtBytes = b => b < 1024 ? `${Math.round(b)} B/s` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB/s` : `${(b / 1048576).toFixed(2)} MB/s`;
   const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const fx = window.FX || { confetti() {}, burst() {}, mood() {}, setMode() {}, mode: 'off' };
+  const astroSay = (text, mood, ms) => { if (window.Astro) window.Astro.say(text, mood, ms); };
   const store = {
     get(k, d) { try { const v = localStorage.getItem('gl_' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem('gl_' + k, JSON.stringify(v)); } catch { /* */ } },
@@ -25,10 +26,10 @@
   const wsSend = m => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 
   const THEME = {
-    background: '#2a1330', foreground: '#ffeaf4', cursor: '#ff8fc0', cursorAccent: '#2a1330',
-    selectionBackground: 'rgba(255,143,192,.35)',
-    black: '#4a2a45', red: '#ff6b8f', green: '#7cf0c0', yellow: '#ffd27a', blue: '#8ab4ff', magenta: '#ff9ad5', cyan: '#7fe3ff', white: '#f3dcea',
-    brightBlack: '#8d6a86', brightRed: '#ff9ab3', brightGreen: '#a9ffdc', brightYellow: '#ffe6a8', brightBlue: '#b3ccff', brightMagenta: '#ffbfe6', brightCyan: '#aff0ff', brightWhite: '#ffffff',
+    background: 'rgba(0,0,0,0)', foreground: '#e6f4ff', cursor: '#5cf2ff', cursorAccent: '#010103', // 透明：命令直接写在星空里
+    selectionBackground: 'rgba(92,242,255,.28)',
+    black: '#2a3546', red: '#ff4d6a', green: '#2ee6b6', yellow: '#ffd27a', blue: '#3d9bff', magenta: '#b48cff', cyan: '#5cf2ff', white: '#d6e4f2',
+    brightBlack: '#6b7f96', brightRed: '#ff9ab3', brightGreen: '#a9ffdc', brightYellow: '#ffe6a8', brightBlue: '#b3ccff', brightMagenta: '#ffbfe6', brightCyan: '#aff0ff', brightWhite: '#ffffff',
   };
 
   /* ================= WebSocket ================= */
@@ -234,7 +235,7 @@
       </div>
       ${metHtml}
       <div class="blk"><h3>连接链路</h3><div class="chain">${chain}</div></div>
-      <div class="blk"><h3>安全</h3><dl class="kv">
+      <div class="blk sec"><h3>安全</h3><dl class="kv">
         <dt>认证配置</dt><dd>${esc(authCfg)}</dd>
         ${info ? `<dt>本次认证</dt><dd class="ok">${esc(info.auth || '—')}</dd><dt>密钥交换</dt><dd>${esc(info.kex || '—')}</dd><dt>加密算法</dt><dd>${esc(info.cipher || '—')}</dd>` : ''}
         <dt>主机指纹</dt>${h.fp ? `<dd class="ok">${esc(h.fp)}<button class="btn sm mini" type="button" id="forgetFp" title="下次连接时重新确认指纹">忘记</button></dd>` : '<dd class="warn">尚未信任（第一次连接时确认）</dd>'}
@@ -290,7 +291,7 @@
   }
   function drawIntelSparks() {
     const mt = S.metrics[S.selected]; if (!mt) return;
-    const col = { cpu: '#2f9fd8', mem: '#9277ec', rx: '#22b483', tx: '#f0609e' };
+    const col = { cpu: '#5cf2ff', mem: '#7fa6ff', rx: '#2ee6b6', tx: '#3d9bff' };
     document.querySelectorAll('.met canvas').forEach(cv => { const k = cv.dataset.k; spark(cv, mt[k], col[k], k === 'cpu' || k === 'mem' ? 100 : 0); });
   }
   function spark(cv, data, color, max) {
@@ -299,7 +300,7 @@
     if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
     const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
     const mx = max || Math.max(1e-6, ...data) * 1.15;
-    c.strokeStyle = 'rgba(240,96,158,.1)'; c.lineWidth = 1;
+    c.strokeStyle = 'rgba(120,170,220,.1)'; c.lineWidth = 1;
     for (let i = 1; i < 3; i++) { const y = Math.round(h * i / 3) + .5; c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
     const xs = i => i / (data.length - 1) * (w - 3), ys = v => h - 2 - (v / mx) * (h - 4);
     const path = new Path2D(); data.forEach((v, i) => (i ? path.lineTo(xs(i), ys(v)) : path.moveTo(xs(i), ys(v))));
@@ -333,6 +334,7 @@
     term.attachCustomKeyEventHandler(e => keyHandler(s, e));
     pane.addEventListener('contextmenu', e => {
       e.preventDefault();
+      if (S.globeDragged) { S.globeDragged = false; return; } // 刚才是右键拖动转地球
       const sel = term.getSelection();
       if (sel) { copyText(sel, '已复制'); term.clearSelection(); } else pasteInto(s);
     });
@@ -342,6 +344,7 @@
     wsSend({ t: 'open', sid, name, cols: term.cols, rows: term.rows });
     renderHosts(); updateGlobe(); updateKpis();
     fx.mood('think', 20000);
+    astroSay(`正在连接 ${name}…`, 'think', 20000);
   }
   function reconnect(s) {
     if (!S.byName[s.name]) { toast(`配置里已经没有 ${s.name} 了`, true); return; }
@@ -385,7 +388,7 @@
     renderTabs(); renderHosts(); updateKpis(); updateGlobe(); updateBcBar();
     if (s.name === S.selected) renderIntel();
     if (state === 'connected') celebrate(s);
-    else if (state === 'error') fx.mood('sad', 2600);
+    else if (state === 'error') { fx.mood('sad', 2600); astroSay(msg ? `呜…${msg}` : '连接失败了…', 'sad', 5200); }
     else if (state === 'closed' && prev === 'connecting') fx.mood('idle', 0);
   }
   function celebrate(s) {
@@ -393,6 +396,7 @@
     const r = (tab && tab.offsetParent ? tab : $('tbody')).getBoundingClientRect();
     fx.confetti(r.left + r.width / 2, r.top + r.height / 2);
     fx.mood('happy', 2400);
+    astroSay(`连上 ${s.name} 啦！`, 'happy', 3200);
   }
   function closeTab(s) {
     if (s.state === 'connected' || s.state === 'connecting') wsSend({ t: 'close', sid: s.sid });
@@ -465,6 +469,7 @@
     wsSend({ t: 'broadcast', on, names: live.map(s => s.name) });
     updateBcBar();
     toast(on ? `广播已开启：键盘输入会同时发到 ${live.length} 个会话` : '广播已关闭');
+    if (on) astroSay(`广播开启了，你打的字会同时发到 ${live.length} 个终端，小心哦`, 'think', 4200);
     if (S.active) S.active.term.focus();
   }
   function updateBcBar() {
@@ -479,18 +484,20 @@
     const c = $('center'); const on = !c.classList.contains('max');
     c.classList.remove('mapmax'); $('mapMaxBtn').setAttribute('aria-pressed', 'false');
     c.classList.toggle('max', on);
-    $('maxBtn').textContent = on ? '还原' : '终端最大化';
+    $('maxBtn').title = on ? '还原' : '终端最大化'; $('maxBtn').setAttribute('aria-pressed', String(on));
     $('restoreBtn').hidden = !on;
     if (S.active) requestAnimationFrame(() => { try { S.active.fit.fit(); } catch { /* */ } S.active.term.focus(); });
+    setTimeout(() => globe && globe.reframe && globe.reframe(), 60);
   }
   $('maxBtn').onclick = toggleMax;
   $('restoreBtn').onclick = toggleMax;
   function toggleMapMax() {
     const c = $('center'); const on = !c.classList.contains('mapmax');
-    c.classList.remove('max'); $('maxBtn').textContent = '终端最大化'; $('restoreBtn').hidden = true;
+    c.classList.remove('max'); $('maxBtn').title = '终端最大化'; $('maxBtn').setAttribute('aria-pressed', 'false'); $('restoreBtn').hidden = true;
     c.classList.toggle('mapmax', on);
     $('mapMaxBtn').setAttribute('aria-pressed', String(on));
     if (!on && S.active) requestAnimationFrame(() => { try { S.active.fit.fit(); } catch { /* */ } });
+    setTimeout(() => globe && globe.reframe && globe.reframe(), 60); // 地图全屏时地球在屏幕正中间
   }
 
   /* ---- 拖动条：调整地图和终端的高度（记住；双击恢复默认） ---- */
@@ -530,6 +537,49 @@
     });
   })();
 
+  /* ---- 在终端里转地球：右键拖动、Alt+左键拖动、触摸板两指左右滑（松手后有惯性） ---- */
+  (() => {
+    const tb = $('tbody');
+    let drag = null, vx = 0, vy = 0, raf = 0;
+    const coast = () => {
+      cancelAnimationFrame(raf);
+      const step = () => {
+        vx *= 0.9; vy *= 0.9;
+        if (Math.abs(vx) + Math.abs(vy) < 0.08 || !globe) return;
+        globe.rotateBy(vx, vy);
+        raf = requestAnimationFrame(step);
+      };
+      raf = requestAnimationFrame(step);
+    };
+    tb.addEventListener('pointerdown', e => {
+      const alt = e.button === 0 && e.altKey, right = e.button === 2;
+      if (!alt && !right) return;
+      cancelAnimationFrame(raf);
+      drag = { x: e.clientX, y: e.clientY, moved: false, right };
+      if (alt) { e.preventDefault(); e.stopPropagation(); } // 不让终端开始选文字
+    }, true);
+    addEventListener('pointermove', e => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+      if (!drag.moved) { drag.moved = true; tb.classList.add('spinning'); }
+      drag.x = e.clientX; drag.y = e.clientY; vx = dx; vy = dy;
+      if (globe) globe.rotateBy(dx, dy);
+      e.preventDefault(); e.stopPropagation();
+    }, true);
+    addEventListener('pointerup', () => {
+      if (!drag) return;
+      S.globeDragged = drag.moved && drag.right;
+      if (drag.moved) coast();
+      drag = null; tb.classList.remove('spinning');
+    }, true);
+    tb.addEventListener('wheel', e => {
+      if (e.ctrlKey || Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2) return; // 上下滑仍然是终端的滚动
+      e.preventDefault(); e.stopPropagation();
+      if (globe) globe.rotateBy(-e.deltaX * 0.6, 0);
+    }, { passive: false, capture: true });
+  })();
+
   /* ================= 地球 ================= */
   let globe = null;
   try { globe = window.Globe($('globe'), { online: true }); globe.onSelect = name => select(name); } catch (e) { console.error(e); }
@@ -549,7 +599,7 @@
     globe.setOnline(mapsOn);
     globe.setData({ me: S.settings.me, hosts: S.hosts, stateOf: hostState, traffic: S.traffic, selected: S.selected });
     const chip = $('mapChip'), hd = mapsOn && navigator.onLine;
-    chip.textContent = hd ? '高清地图 · 在线' : mapsOn ? '离线底图（没联网）' : '离线底图';
+    chip.title = hd ? '高清地图 · 在线' : mapsOn ? '离线底图（没联网）' : '离线底图';
     chip.classList.toggle('on', hd);
     const live = S.sessions.filter(s => s.state === 'connected').length;
     const ok = S.hosts.filter(h => ['ok', 'live'].includes(hostState(h.name))).length;
@@ -559,7 +609,7 @@
       `<div><b>${rtts.length ? Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length) + ' ms' : '—'}</b>平均延迟</div><div class="rb"><b>${down}</b>不通</div>`;
   }
   $('spinBtn').onclick = () => { if (globe) $('spinBtn').setAttribute('aria-pressed', String(!globe.toggleSpin())); };
-  if (RM) $('spinBtn').setAttribute('aria-pressed', 'true');
+  $('spinBtn').setAttribute('aria-pressed', String(RM)); // 默认自转（看全貌、没操作时才转）
 
   /* ================= KPI / 时钟 / 数据带 ================= */
   function updateKpis() {
@@ -568,7 +618,7 @@
     setNum('kSess', S.sessions.filter(s => s.state === 'connected').length);
     setNum('kDown', S.hosts.filter(h => hostState(h.name) === 'down').length);
     $('kThruV').textContent = '流量 ' + fmtBytes(S.thru[S.thru.length - 1]);
-    spark($('kThru'), S.thru, '#f0609e', 0);
+    spark($('kThru'), S.thru, '#5cf2ff', 0);
   }
   function setNum(id, v) {
     const el = $(id); if (el.textContent === String(v)) return;
@@ -701,7 +751,7 @@
         if (!ok) return answer(null);
         const on = $('askRem').checked;
         if (canSave) store.set('savePw', on);
-        if (canSave && on) fx.mood('love', 2200);
+        if (canSave && on) { fx.mood('love', 2200); astroSay('登录成功后我会把密码加密存好，下次自动登录～', 'love', 3600); }
         answer({ value: $('askIn').value, remember: !canSave && on, save: canSave && on });
       };
       openDlg({
