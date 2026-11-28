@@ -563,3 +563,36 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .panel,.netmap,.term{z-index:2}
 .splitter{z-index:3}
 #astro{position:fixed;left:0;top:0;z-index:1;transform-origin:50% 50%;will-change:transform,opacity}
+
+/* ================= 左右布局：左终端（从上到下）｜中间地球｜右边服务器 + 主机情报 ================= */
+.grid{grid-template-columns:minmax(380px,40%) minmax(0,1fr) minmax(270px,320px)}
+.center{display:flex;flex-direction:column}
+.center .term{flex:1 1 auto;min-height:0}
+.splitter{display:none!important}
+.globezone{position:relative;min-width:0;min-height:0;pointer-events:none}
+.globezone .netmap{position:absolute;inset:0}
+/* 右栏整体像一块全息屏，朝中间倾斜 */
+.side{display:flex;flex-direction:column;gap:20px;min-width:0;min-height:0;pointer-events:none;transform:rotateY(-14deg);transform-origin:100% 50%;transition:transform .5s var(--spring)}
+.side:hover{transform:rotateY(-6deg)}
+.side .hosts{flex:0 1 40%;min-height:150px}
+.side .intel{flex:1 1 0;min-height:0}
+.side .hosts,.side .intel,.side .hosts:hover,.side .intel:hover{transform:none}
+/* 终端最大化：终端占左边和中间；地图全屏：藏起终端，地球在整个屏幕正中 */
+.grid:has(.center.max){grid-template-columns:minmax(0,1fr) 0 minmax(270px,320px)}
+.grid:has(.center.max) .globezone{display:none}
+.grid:has(.center.mapmax){grid-template-columns:0 minmax(0,1fr) minmax(270px,320px)}
+.center.mapmax .term{display:none}
+@media (max-width:1180px){
+  .grid{grid-template-columns:minmax(0,1fr) minmax(250px,300px)}
+  .globezone{display:none}
+  .side,.side:hover{transform:none}
+  .center{height:max(560px,80vh)}
+}
+@media (max-width:760px){
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .side{gap:12px}
+  .side .hosts{flex:none;height:300px}
+  .side .intel{flex:none;height:auto}
+}
+/* 右栏有 transform，会自成一层：显式提到小 G（z-index 1）之上，小 G 飞过时从后面穿过 */
+.side{position:relative;z-index:2}

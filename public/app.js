@@ -574,6 +574,8 @@
       drag = null; tb.classList.remove('spinning');
     }, true);
     tb.addEventListener('wheel', e => {
+      // Alt+滚轮：缩放地球（朝鼠标指着的地方）；普通滚轮仍然是终端的滚动
+      if (e.altKey) { e.preventDefault(); e.stopPropagation(); if (globe && globe.zoomAt) globe.zoomAt(e.clientX, e.clientY, e.deltaY, e.deltaMode, false); return; }
       if (e.ctrlKey || Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2) return; // 上下滑仍然是终端的滚动
       e.preventDefault(); e.stopPropagation();
       if (globe) globe.rotateBy(-e.deltaX * 0.6, 0);

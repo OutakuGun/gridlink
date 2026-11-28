@@ -46,45 +46,10 @@
   </header>
 
   <main class="grid">
-    <aside class="panel hosts">
-      <div class="ph"><h2>服务器</h2><span class="en">HOSTS</span><button class="btn sm pri add" id="addBtn" type="button">＋ 添加</button></div>
-      <div class="filter">
-        <input id="hostFilter" placeholder="筛选：名称 / 地址 / 分组" autocomplete="off" aria-label="筛选服务器">
-        <div class="chips" id="chips">
-          <button class="chip" type="button" data-f="all" aria-pressed="true">全部</button>
-          <button class="chip" type="button" data-f="ok" aria-pressed="false">可达</button>
-          <button class="chip" type="button" data-f="down" aria-pressed="false">不通</button>
-          <button class="chip" type="button" data-f="live" aria-pressed="false">已连接</button>
-        </div>
-      </div>
-      <div class="hlist" id="hlist"></div>
-      <div class="hfoot">
-        <button class="btn sm" id="probeBtn" type="button">检测连通性</button>
-        <button class="btn sm ghost" id="reloadBtn" type="button" title="手动改了 config.json 后点这里">重新载入</button>
-      </div>
-    </aside>
-
+    <!-- 左边：终端从上到下（地球铺满整个屏幕，在最底层） -->
     <section class="center" id="center">
-      <!-- 地球铺满整个中间区域，地图信息和终端都浮在它上面 -->
       <div id="globe" aria-label="真实地球：拖动旋转，滚轮缩放，双击飞过去看地形，点击服务器选中"></div>
-      <div class="netmap" id="netmap">
-        <div id="meshStats" hidden></div>
-        <div class="ov br">
-          <div class="mctl" role="group" aria-label="地图操作">
-            <span class="mapchip" id="mapChip" title="离线底图"></span>
-            <button type="button" id="zoomIn" title="放大">＋</button>
-            <button type="button" id="zoomOut" title="缩小">−</button>
-            <button type="button" id="homeBtn" title="回到我的位置（看全貌）">⌂</button>
-            <button type="button" id="spinBtn" title="暂停 / 继续自转">⟳</button>
-            <button type="button" id="placesBtn" title="显示 / 隐藏地名">文</button>
-            <button type="button" id="mapMaxBtn" title="地图全屏 / 还原">⤢</button>
-            <button type="button" id="maxBtn" title="终端最大化">▤</button>
-          </div>
-        </div>
-      </div>
-
       <div class="splitter" id="splitter" role="separator" aria-orientation="horizontal" tabindex="0" title="拖动调整地图和终端的高度，双击恢复默认"><i></i></div>
-
       <div class="term" id="term">
         <div class="thead">
           <div class="tabs" id="tabs" role="tablist"></div>
@@ -105,12 +70,51 @@
       </div>
     </section>
 
-    <aside class="panel intel">
-      <div class="ph"><h2>主机情报</h2><span class="en">INTEL</span></div>
-      <div class="intel-top" id="intel"></div>
-      <div class="ph a-h"><h2>审计流</h2><span class="en">AUDIT</span><span class="live">LIVE</span></div>
-      <div class="audit" id="audit"></div>
-    </aside>
+    <!-- 中间：空出来给地球；地图按钮栏贴在右边 -->
+    <section class="globezone" id="globezone">
+      <div class="netmap" id="netmap">
+        <div id="meshStats" hidden></div>
+        <div class="ov br">
+          <div class="mctl" role="group" aria-label="地图操作">
+            <span class="mapchip" id="mapChip" title="离线底图"></span>
+            <button type="button" id="zoomIn" title="放大">＋</button>
+            <button type="button" id="zoomOut" title="缩小">−</button>
+            <button type="button" id="homeBtn" title="回到我的位置（看全貌）">⌂</button>
+            <button type="button" id="spinBtn" title="暂停 / 继续自转">⟳</button>
+            <button type="button" id="placesBtn" title="显示 / 隐藏地名">文</button>
+            <button type="button" id="mapMaxBtn" title="地图全屏 / 还原">⤢</button>
+            <button type="button" id="maxBtn" title="终端最大化">▤</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右边：服务器清单 + 主机情报 -->
+    <div class="side">
+      <aside class="panel hosts">
+        <div class="ph"><h2>服务器</h2><span class="en">HOSTS</span><button class="btn sm pri add" id="addBtn" type="button">＋ 添加</button></div>
+        <div class="filter">
+          <input id="hostFilter" placeholder="筛选：名称 / 地址 / 分组" autocomplete="off" aria-label="筛选服务器">
+          <div class="chips" id="chips">
+            <button class="chip" type="button" data-f="all" aria-pressed="true">全部</button>
+            <button class="chip" type="button" data-f="ok" aria-pressed="false">可达</button>
+            <button class="chip" type="button" data-f="down" aria-pressed="false">不通</button>
+            <button class="chip" type="button" data-f="live" aria-pressed="false">已连接</button>
+          </div>
+        </div>
+        <div class="hlist" id="hlist"></div>
+        <div class="hfoot">
+          <button class="btn sm" id="probeBtn" type="button">检测连通性</button>
+          <button class="btn sm ghost" id="reloadBtn" type="button" title="手动改了 config.json 后点这里">重新载入</button>
+        </div>
+      </aside>
+      <aside class="panel intel">
+        <div class="ph"><h2>主机情报</h2><span class="en">INTEL</span></div>
+        <div class="intel-top" id="intel"></div>
+        <div class="ph a-h"><h2>审计流</h2><span class="en">AUDIT</span><span class="live">LIVE</span></div>
+        <div class="audit" id="audit"></div>
+      </aside>
+    </div>
   </main>
 
   <!-- 小 G：在地球之上、文字之下（飞到文字那里时从后面穿过） -->

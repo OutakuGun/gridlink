@@ -14,7 +14,7 @@
     const C = window.Cesium;
     const api = { onSelect: null };
     const noop = () => {};
-    const stub = Object.assign(api, { setData: noop, focus: noop, toggleSpin: () => false, spinning: () => false, zoom: noop, home: noop, setOnline: noop, setPlaces: noop, rotateBy: noop, reframe: noop });
+    const stub = Object.assign(api, { setData: noop, focus: noop, toggleSpin: () => false, spinning: () => false, zoom: noop, home: noop, setOnline: noop, setPlaces: noop, rotateBy: noop, reframe: noop, zoomAt: noop });
     if (!C) { container.innerHTML = '<div class="globe-fail">地球引擎没有加载成功（vendor/cesium 缺失）</div>'; return stub; }
     const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
     let online = opts.online !== false;
@@ -26,10 +26,35 @@
       credit: new C.Credit('卫星图 Sentinel-2 cloudless 2016 © EOX IT Services（CC BY 4.0），含修改后的 Copernicus Sentinel 数据'),
     }), { brightness: 1.08, saturation: 1.15, contrast: 1.05, nightAlpha: 0.0 }); // 夜晚那一侧不显示白天的卫星图
     // 夜景：城市灯光（NASA Black Marble 2016），只在夜晚那一侧显示
-    const nightLayer = on => new C.ImageryLayer(new C.UrlTemplateImageryProvider({
-      url: '/tiles/night/{z}/{x}/{y}.png', tilingScheme: new C.WebMercatorTilingScheme(), maximumLevel: on ? 8 : 3,
-      credit: new C.Credit('夜景 NASA VIIRS Black Marble 2016（公有领域）'),
-    }), { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 3.4, contrast: 1.35, gamma: 0.82, saturation: 1.3 }); // 夜面会被光照压暗，这里提亮让城市灯火通明
+    function glowify(img) {
+      const w = img.width, h = img.height, c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const g = c.getContext('2d');
+      g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
+      g.globalCompositeOperation = 'lighter';
+      // 光晕：模糊 + 暖金色（contrast 把暗底压成纯黑，只留真正的灯光）
+      g.filter = 'blur(2.5px) contrast(2.4) brightness(1.9) sepia(1) saturate(5) hue-rotate(-14deg)';
+      g.drawImage(img, 0, 0, w, h);
+      // 灯光本身：清晰、偏暖白
+      g.filter = 'contrast(2) brightness(1.7) sepia(.55) saturate(2.6)';
+      g.drawImage(img, 0, 0, w, h);
+      g.filter = 'none';
+      return c;
+    }
+    // 包一层 requestImage：拿到 NASA 原图后先加工成发光的暖金色灯光，再交给地球
+    function nightProvider(on) {
+      const p = new C.UrlTemplateImageryProvider({
+        url: '/tiles/night/{z}/{x}/{y}.png', tilingScheme: new C.WebMercatorTilingScheme(), maximumLevel: on ? 8 : 3,
+        credit: new C.Credit('夜景 NASA VIIRS Black Marble 2016（公有领域）'),
+      });
+      const orig = p.requestImage.bind(p);
+      p.requestImage = (x, y, level, request) => {
+        const r = orig(x, y, level, request);
+        return r && Promise.resolve(r).then(img => (img ? glowify(img) : img));
+      };
+      return p;
+    }
+    const nightLayer = on => new C.ImageryLayer(nightProvider(on), { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 2.6 }); // 夜面会被光照压到约 30%，这里提亮补回来
     const W = 65, zeros = new Float32Array(W * W);
     const dcv = document.createElement('canvas'); dcv.width = dcv.height = 256;
     const dctx = dcv.getContext('2d', { willReadFrequently: true });
@@ -111,7 +136,12 @@
       const fov = camera.frustum.fov || Math.PI / 3, a = Wd / Math.max(1, H);
       const fovy = a >= 1 ? 2 * Math.atan(Math.tan(fov / 2) / a) : fov;
       const f = (H / 2) / Math.tan(fovy / 2);                         // 像素焦距
-      return { Wd, H, f, mapW: Wd, mapH: H, cx: Wd / 2, cy: H / 2 }; // 地球以整个屏幕居中
+      // 地球在中间空出来的区域居中；地图全屏或中间区域被隐藏时，以整个屏幕居中
+      const full = centerEl && centerEl.classList.contains('mapmax');
+      const zone = document.getElementById('globezone');
+      const zr = !full && zone && zone.offsetWidth > 60 ? zone.getBoundingClientRect() : null;
+      if (!zr) return { Wd, H, f, mapW: Wd, mapH: H, cx: Wd / 2, cy: H / 2 };
+      return { Wd, H, f, mapW: zr.width, mapH: zr.height, cx: zr.left + zr.width / 2 - cr.left, cy: zr.top + zr.height / 2 - cr.top };
     }
     function fitHeight() {
       const { Wd, H, f, mapW, mapH } = frame();
@@ -151,7 +181,8 @@
     const ro = new ResizeObserver(refit);
     ro.observe(container);
     if (region) ro.observe(region);
-    if (centerEl) ro.observe(centerEl); // 拖动分隔条、终端最大化时也重新适配
+    if (centerEl) ro.observe(centerEl); // 终端最大化时也重新适配
+    const zoneEl = document.getElementById('globezone'); if (zoneEl) ro.observe(zoneEl);
     viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(C.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
     viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(C.ScreenSpaceEventType.LEFT_CLICK);
 
@@ -404,13 +435,18 @@
     let zoomLog = 0, zoomX = 0, zoomY = 0;
     container.addEventListener('wheel', e => {
       e.preventDefault(); e.stopPropagation();
-      touch();
-      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
-      const k = e.ctrlKey ? 0.012 : 0.0026;
-      zoomLog = Math.max(-3, Math.min(3, zoomLog + Math.max(-1.2, Math.min(1.2, -e.deltaY * unit * k))));
-      const r = scene.canvas.getBoundingClientRect();
-      zoomX = e.clientX - r.left; zoomY = e.clientY - r.top;
+      addZoom(e.clientX, e.clientY, e.deltaY, e.deltaMode, e.ctrlKey);
     }, { passive: false, capture: true });
+    // 滚轮缩放（朝鼠标指着的那块地面）；终端里 Alt+滚轮也调用它
+    function addZoom(cx, cy, deltaY, mode, pinch) {
+      touch();
+      const unit = mode === 1 ? 40 : mode === 2 ? 800 : 1;
+      const k = pinch ? 0.012 : 0.0026;
+      zoomLog = Math.max(-3, Math.min(3, zoomLog + Math.max(-1.2, Math.min(1.2, -deltaY * unit * k))));
+      const r = scene.canvas.getBoundingClientRect();
+      zoomX = cx - r.left; zoomY = cy - r.top;
+    }
+    api.zoomAt = addZoom;
     const tmpDir = new C.Cartesian3(), tmpP = new C.Cartesian3();
     // 地形放大了 1.6 倍：真实地面高度 = 地形高度 × 放大倍数（瓦片没加载时按海平面算）
     const groundAt = c => { const g = globe.getHeight(c); return (g > 0 ? g : 0) * (scene.verticalExaggeration || 1); };
@@ -442,7 +478,7 @@
     scene.preUpdate.addEventListener(() => {
       if (performance.now() - idleAt < 700 || Math.abs(zoomLog) > 1e-3) return;
       if (camera.positionCartographic.height < fitHeight() * 0.55) return;
-      const td = C.Cartesian3.normalize(C.Cartesian3.negate(camera.positionWC, new C.Cartesian3()), new C.Cartesian3());
+      const td = aim(camera.positionWC, C.Cartesian3.ZERO).direction; // 让地球回到中间区域的中心
       if (C.Cartesian3.dot(camera.direction, td) > 0.99998) return;
       const nd = C.Cartesian3.normalize(C.Cartesian3.lerp(camera.direction, td, 0.08, new C.Cartesian3()), new C.Cartesian3());
       const right = C.Cartesian3.normalize(C.Cartesian3.cross(nd, camera.up, new C.Cartesian3()), new C.Cartesian3());
