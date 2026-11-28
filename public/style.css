@@ -618,3 +618,8 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
   .top{display:flex;flex-wrap:wrap}
   .tright{margin-left:auto}
 }
+
+/* 地图操作挪到搜索框左边，中间一组稍微收紧 */
+.tmid{gap:18px}
+.tmid .search{flex:0 1 300px;width:300px}
+@media (max-width:1380px){.tmid .search{width:220px}.tmid .search kbd{display:none}}

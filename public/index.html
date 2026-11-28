@@ -36,8 +36,18 @@
       <button class="btn sm" id="restoreBtn" type="button" title="显示地图" hidden>◱</button>
       </div>
     </div>
-    <!-- 中：搜索框 + 三个状态数字 -->
+    <!-- 中：地图操作 + 搜索框 + 三个状态数字 -->
     <div class="tgrp tmid">
+      <div class="mctl" role="group" aria-label="地图操作">
+      <span class="mapchip" id="mapChip" title="离线底图"></span>
+      <button type="button" id="zoomIn" title="放大">＋</button>
+      <button type="button" id="zoomOut" title="缩小">−</button>
+      <button type="button" id="homeBtn" title="回到我的位置（看全貌）">⌂</button>
+      <button type="button" id="spinBtn" title="暂停 / 继续自转">⟳</button>
+      <button type="button" id="placesBtn" title="显示 / 隐藏地名">文</button>
+      <button type="button" id="mapMaxBtn" title="地图全屏 / 还原">⤢</button>
+      <button type="button" id="maxBtn" title="终端最大化">▤</button>
+      </div>
       <button class="search" id="openPal" type="button">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
       <span>搜索服务器、操作…</span><kbd>Ctrl Shift K</kbd>
@@ -49,18 +59,8 @@
       <div class="kpi k-thru"><canvas id="kThru"></canvas><span id="kThruV">流量 0 B/s</span></div>
       </div>
     </div>
-    <!-- 右：地图操作（横排）+ 时钟 -->
+    <!-- 右：时钟 + 设置 -->
     <div class="tgrp tright">
-      <div class="mctl" role="group" aria-label="地图操作">
-      <span class="mapchip" id="mapChip" title="离线底图"></span>
-      <button type="button" id="zoomIn" title="放大">＋</button>
-      <button type="button" id="zoomOut" title="缩小">−</button>
-      <button type="button" id="homeBtn" title="回到我的位置（看全貌）">⌂</button>
-      <button type="button" id="spinBtn" title="暂停 / 继续自转">⟳</button>
-      <button type="button" id="placesBtn" title="显示 / 隐藏地名">文</button>
-      <button type="button" id="mapMaxBtn" title="地图全屏 / 还原">⤢</button>
-      <button type="button" id="maxBtn" title="终端最大化">▤</button>
-      </div>
       <div class="opr">
       <div class="clock" id="clock">--:--:--</div>
       <div class="oprbtns">
