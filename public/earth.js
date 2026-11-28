@@ -128,7 +128,7 @@
     scene.screenSpaceCameraController.inertiaSpin = 0.93;
     scene.screenSpaceCameraController.maximumZoomDistance = 6e7; // 实际上限由 refit() 按地图区大小设置
     // 地球画布铺满整个屏幕（所有信息浮在它上面）。默认让地球完整地落在中间的地图区：
-    //   相机高度按地图区大小算；再按地图区中心相对屏幕中心的偏移，让视线略微偏转（北方仍朝上）。
+    //   相机高度按屏幕大小算，地球落在屏幕正中间（北方朝上）。
     const R_EARTH = 6378137;
     const region = document.getElementById('netmap'), centerEl = document.getElementById('center');
     function frame() {
@@ -136,20 +136,16 @@
       const fov = camera.frustum.fov || Math.PI / 3, a = Wd / Math.max(1, H);
       const fovy = a >= 1 ? 2 * Math.atan(Math.tan(fov / 2) / a) : fov;
       const f = (H / 2) / Math.tan(fovy / 2);                         // 像素焦距
-      // 地球在中间空出来的区域居中；地图全屏或中间区域被隐藏时，以整个屏幕居中
-      const full = centerEl && centerEl.classList.contains('mapmax');
-      const zone = document.getElementById('globezone');
-      const zr = !full && zone && zone.offsetWidth > 60 ? zone.getBoundingClientRect() : null;
-      if (!zr) return { Wd, H, f, mapW: Wd, mapH: H, cx: Wd / 2, cy: H / 2 };
-      return { Wd, H, f, mapW: zr.width, mapH: zr.height, cx: zr.left + zr.width / 2 - cr.left, cy: zr.top + zr.height / 2 - cr.top };
+      // 地球永远在整个屏幕的正中间（左边终端、右边列表是透明的，地球从它们背后透出来）
+      return { Wd, H, f, mapW: Wd, mapH: H, cx: Wd / 2, cy: H / 2 };
     }
     function fitHeight() {
       const { Wd, H, f, mapW, mapH } = frame();
       if (!Wd || !H) return 2.4e7;
-      const r = 0.8 * Math.min(mapH / 2, mapW / 2);                     // 地球在屏幕上的半径（像素），留一圈看得到大气
+      const r = 0.78 * Math.min(mapH / 2, mapW / 2);                    // 地球在屏幕上的半径（像素），上下留一圈看得到大气
       return R_EARTH / Math.sin(Math.atan(r / f)) - R_EARTH;
     }
-    // 从 camPos 看向 target，并让 target 显示在地图区中心（而不是屏幕中心）
+    // 从 camPos 看向 target，并让 target 显示在 frame() 给的中心点（现在就是屏幕中心）
     const rotV = (v, axis, ang) => C.Matrix3.multiplyByVector(C.Matrix3.fromQuaternion(C.Quaternion.fromAxisAngle(axis, -ang)), v, new C.Cartesian3());
     function aim(camPos, target) {
       const { Wd, H, f, cx, cy } = frame();

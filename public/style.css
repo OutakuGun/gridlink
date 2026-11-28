@@ -596,3 +596,25 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 }
 /* 右栏有 transform，会自成一层：显式提到小 G（z-index 1）之上，小 G 飞过时从后面穿过 */
 .side{position:relative;z-index:2}
+
+/* ================= 顶栏三组：左 Logo + 终端工具｜中 搜索 + 状态｜右 地图操作 + 时钟 ================= */
+.top{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:20px}
+.tgrp{display:flex;align-items:center;gap:16px;min-width:0}
+.tleft{justify-self:start}
+.tmid{justify-self:center;gap:26px}
+.tright{justify-self:end;gap:18px}
+.tmid .search{flex:0 1 340px;width:340px}
+.opr{margin-left:0}
+/* 终端工具、地图操作：都改成横排的小胶囊 */
+.top .tbar{position:static;flex-direction:row;gap:2px;padding:3px;border-radius:99px;background:rgba(3,7,14,.6)}
+.top .tbar .btn{--h:28px;width:30px}
+.top .mctl{flex-direction:row;gap:2px;padding:3px;border-radius:99px;background:rgba(3,7,14,.6)}
+.top .mctl button{width:28px;height:28px;font-size:13px}
+.top .mapchip{margin:0 7px 0 8px}
+/* 终端不再需要给右上角的竖栏留位置 */
+.thead{padding:0 2px 4px}
+.pane{right:6px}
+@media (max-width:1180px){
+  .top{display:flex;flex-wrap:wrap}
+  .tright{margin-left:auto}
+}
