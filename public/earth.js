@@ -21,61 +21,107 @@
     const color = (css, a = 1) => C.Color.fromCssColorString(css).withAlpha(a);
 
     /* ---------- 底图 + 地形 ---------- */
-    const satLayer = on => new C.ImageryLayer(new C.UrlTemplateImageryProvider({
+    const satProvider = on => new C.UrlTemplateImageryProvider({
       url: '/tiles/sat/{z}/{x}/{y}.jpg', tilingScheme: new C.WebMercatorTilingScheme(), maximumLevel: on ? 16 : 5,
-      credit: new C.Credit('卫星图 Sentinel-2 cloudless 2016 © EOX IT Services（CC BY 4.0），含修改后的 Copernicus Sentinel 数据'),
-    }), { brightness: 1.08, saturation: 1.15, contrast: 1.05, nightAlpha: 0.0 }); // 夜晚那一侧不显示白天的卫星图
-    // 夜景：城市灯光（NASA Black Marble 2016），只在夜晚那一侧显示
-    // 逐像素加工 NASA 夜景图（原图：灯光偏暖 R>B，陆地 / 海洋 / 冰雪偏蓝 B>R）：
-    //   ① 底色：月光下的大地，亮度压到统一的很暗范围（不同层级的瓦片亮度不一样，不压会拼出明暗色块；冰雪也不会发亮）
-    //   ② 灯光：只挑“偏暖且够亮”的像素，做成金色大光晕 + 内光晕 + 暖白灯芯
-    function glowify(img) {
+      credit: new C.Credit('卫星图 Sentinel-2 cloudless 2023 © EOX IT Services（CC BY-NC-SA 4.0），含修改后的 Copernicus Sentinel 2023 数据'),
+    });
+    const satLayer = on => new C.ImageryLayer(satProvider(on), { brightness: 1.08, saturation: 1.15, contrast: 1.05, nightAlpha: 0.0 }); // 白天的卫星图：夜晚那一侧不显示
+    // 月光卫星图：同一套卫星瓦片（浏览器有缓存，不会重复下载），只在夜晚那一侧、拉近时显示。
+    //   夜面会被光照统一压到 30%，这里调亮、降低饱和度，看起来像月光下的山川和城市。
+    //   离得远时被夜景底色完全盖住，所以只在拉近时打开（见 updateNightMix）。
+    const moonLayer = on => new C.ImageryLayer(satProvider(on), { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 2.3, saturation: 0.6, contrast: 1.2, show: false });
+    // 夜景：城市灯光（NASA Black Marble 2016，最高 8 级 ≈ 500 米一个像素），只在夜晚那一侧显示
+    // 逐像素加工 NASA 夜景图（原图：灯光偏暖 R>B，陆地 / 海洋 / 冰雪偏蓝 B>R），拆成两张图、两个图层：
+    //   ① 底色（不透明）：月光下的大地，亮度压到统一的很暗范围（不同层级的瓦片亮度不一样，不压会拼出明暗色块；冰雪也不会发亮）
+    //      拉近时这一层逐渐变透明，露出下面的月光卫星图（NASA 夜景放大后只剩一片糊，看不到山和城市）
+    //   ② 灯光（透明底）：只挑“偏暖且够亮”的像素，做成金色大光晕 + 内光晕 + 暖白灯芯
+    //      层级越高（放得越大）光晕越小，城市灯光不会糊成一大团
+    function processNight(img, level) {
       const w = img.width, h = img.height, c = document.createElement('canvas');
       c.width = w; c.height = h;
       const g = c.getContext('2d', { willReadFrequently: true });
       g.drawImage(img, 0, 0, w, h);
+      const lc = document.createElement('canvas'); lc.width = w; lc.height = h;
       let src;
-      try { src = g.getImageData(0, 0, w, h); } catch { return c; }
+      try { src = g.getImageData(0, 0, w, h); } catch { return { base: c, lights: lc }; }
       const d = src.data, lit = g.createImageData(w, h), L = lit.data;
       for (let i = 0; i < d.length; i += 4) {
         const r = d[i], gr = d[i + 1], bl = d[i + 2], l = (r + gr + bl) / 3;
-        const warm = Math.min(1, Math.max(0, (r - bl - 4) / 22));        // 偏暖程度
+        // 灯光 = 偏暖 或 亮到发白：高层级瓦片里大城市中心亮到饱和，是纯白（R≈B），只认暖色会把市中心漏掉，
+        // 结果城区一片黑、周围昏黄的郊区反而亮（像负片）。冰雪在原图里偏蓝、远没这么亮，不会被当成灯光
+        const warm = Math.max(Math.min(1, Math.max(0, (r - bl - 4) / 22)), Math.min(1, Math.max(0, (Math.min(r, gr, bl) - 165) / 50)));
         const k = warm * Math.min(1, Math.max(0, (l - 38) / 160));        // 灯光强度 0~1
         const base = l > 0 ? (26 * (1 - Math.exp(-l / 26))) / l * (1 - k) : 0; // 底色压缩系数
         d[i] = r * base; d[i + 1] = gr * base; d[i + 2] = bl * base * 1.1;
-        L[i] = 255 * k; L[i + 1] = 190 * k; L[i + 2] = 96 * k; L[i + 3] = 255;
+        L[i] = 255; L[i + 1] = 190; L[i + 2] = 96; L[i + 3] = 255 * k;  // 透明底，灯光的不透明度 = 强度
       }
       g.putImageData(src, 0, 0);
-      const lc = document.createElement('canvas'); lc.width = w; lc.height = h;
-      lc.getContext('2d').putImageData(lit, 0, 0);
-      g.globalCompositeOperation = 'lighter';
-      g.filter = 'blur(5px) brightness(1.6)'; g.drawImage(lc, 0, 0); // 大光晕：城市群连成一片
-      g.filter = 'blur(1.5px) brightness(1.3)'; g.drawImage(lc, 0, 0); // 内光晕
-      g.filter = 'none'; g.drawImage(lc, 0, 0);                         // 灯芯（三层叠加后中心接近暖白）
-      g.globalCompositeOperation = 'source-over';
-      return c;
+      const raw = document.createElement('canvas'); raw.width = w; raw.height = h;
+      raw.getContext('2d').putImageData(lit, 0, 0);
+      const lg = lc.getContext('2d');
+      // 7 级以上是拉得很近时用的：一个灯光像素约 1 公里，三层光晕叠满会变成发白的大方块、盖住城市。
+      // 这里只画一层轻微柔化的暖橙色半透明“灯光染色”，下面月光卫星图里的街区、河流能透出来
+      if (level >= 7) {
+        const tint = document.createElement('canvas'); tint.width = w; tint.height = h;
+        const tg = tint.getContext('2d'); tg.drawImage(raw, 0, 0);
+        tg.globalCompositeOperation = 'source-in'; tg.fillStyle = 'rgb(255,168,70)'; tg.fillRect(0, 0, w, h);
+        lg.globalAlpha = 0.8; lg.filter = 'blur(1.2px)'; lg.drawImage(tint, 0, 0); lg.filter = 'none'; lg.globalAlpha = 1;
+        return { base: c, lights: lc };
+      }
+      // 层级越高（放得越大）光晕半径越小、越淡
+      const big = level <= 5 ? 5 : 3.5;     // 光晕半径（瓦片像素）
+      const gb = level <= 5 ? 1 : 0.7;      // 光晕亮度
+      lg.globalCompositeOperation = 'lighter';
+      lg.filter = `blur(${big}px) brightness(${1.6 * gb})`; lg.drawImage(raw, 0, 0);       // 大光晕：城市群连成一片
+      lg.filter = `blur(${big * 0.3}px) brightness(${1.3 * gb})`; lg.drawImage(raw, 0, 0); // 内光晕
+      lg.filter = 'none'; lg.drawImage(raw, 0, 0);                                   // 灯芯（三层叠加后中心接近暖白）
+      return { base: c, lights: lc };
     }
-    // 包一层 requestImage：拿到 NASA 原图后先加工成发光的暖金色灯光，再交给地球
-    function nightProvider(on) {
-      const p = new C.UrlTemplateImageryProvider({
+    // 两个图层（底色、灯光）共用同一次下载和加工：谁先要这块瓦片谁去取，另一个直接拿结果
+    // 注意方向：Cesium 拿到的是解码时已经上下翻转好的 ImageBitmap（WebGL 上传 ImageBitmap 时不再翻转）。
+    // 加工后的画布如果直接交回去，Cesium 会按普通图片再翻一次 → 每块瓦片上下颠倒，灯光错位、拼出空白。
+    // 所以加工完再转回同样方向的 ImageBitmap（不预乘透明度，和 Cesium 自己解码的一致），和原图走完全一样的路径。
+    function nightProviders(on) {
+      const mk = () => new C.UrlTemplateImageryProvider({
         url: '/tiles/night/{z}/{x}/{y}.png', tilingScheme: new C.WebMercatorTilingScheme(), maximumLevel: on ? 8 : 3,
         credit: new C.Credit('夜景 NASA VIIRS Black Marble 2016（公有领域）'),
       });
-      const orig = p.requestImage.bind(p);
-      p.requestImage = (x, y, level, request) => {
-        const r = orig(x, y, level, request);
-        // 注意方向：Cesium 拿到的是解码时已经上下翻转好的 ImageBitmap（WebGL 上传 ImageBitmap 时不再翻转）。
-        // 加工后的画布如果直接交回去，Cesium 会按普通图片再翻一次 → 每块瓦片上下颠倒，灯光错位、拼出空白。
-        // 所以加工完再转回同样方向的 ImageBitmap，和原图走完全一样的路径。
-        return r && Promise.resolve(r).then(img => {
-          if (!img) return img;
-          const c = glowify(img);
-          return (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap && window.createImageBitmap) ? createImageBitmap(c) : c;
-        });
+      const base = mk(), lights = mk(), fetchRaw = base.requestImage.bind(base), cache = new Map();
+      const get = (x, y, level, request, which) => {
+        const key = level + '/' + x + '/' + y;
+        let e = cache.get(key);
+        if (!e) {
+          const r = fetchRaw(x, y, level, request);
+          if (!r) return undefined; // 请求太多被限流：Cesium 稍后会再要
+          e = {
+            left: 2,
+            p: Promise.resolve(r).then(img => {
+              if (!img) return null;
+              const o = processNight(img, level);
+              if (!(typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap && window.createImageBitmap)) return o;
+              return Promise.all([createImageBitmap(o.base), createImageBitmap(o.lights, { premultiplyAlpha: 'none' })]).then(([b, l]) => ({ base: b, lights: l }));
+            }),
+          };
+          cache.set(key, e);
+          if (cache.size > 300) cache.delete(cache.keys().next().value);
+        }
+        if (--e.left <= 0) cache.delete(key);
+        return e.p.then(o => o && o[which]);
       };
-      return p;
+      base.requestImage = (x, y, level, request) => get(x, y, level, request, 'base');
+      lights.requestImage = (x, y, level, request) => get(x, y, level, request, 'lights');
+      return { base, lights };
     }
-    const nightLayer = on => new C.ImageryLayer(nightProvider(on), { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 3.3 }); // 夜面会被光照压到 30%（×0.3），这里 ×3.3 补回到原亮度
+    // 夜面会被光照压到 30%（×0.3），夜景两层 ×3.3 补回到原亮度
+    function addNightLayers(on) {
+      const p = nightProviders(on);
+      // （imageryLayers.add 没有返回值，所以先建好图层再加进去）
+      L.moon = moonLayer(on);
+      L.nightBase = new C.ImageryLayer(p.base, { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 3.3 });
+      L.lights = new C.ImageryLayer(p.lights, { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 3.3 });
+      [L.moon, L.nightBase, L.lights].forEach(l => viewer.imageryLayers.add(l));
+    }
+    const L = {};
     const W = 65, zeros = new Float32Array(W * W);
     const dcv = document.createElement('canvas'); dcv.width = dcv.height = 256;
     const dctx = dcv.getContext('2d', { willReadFrequently: true });
@@ -111,7 +157,8 @@
         baseLayer: satLayer(online), terrainProvider: terrain(online),
         animation: false, timeline: false, baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
         navigationHelpButton: false, fullscreenButton: false, infoBox: false, selectionIndicator: false, vrButton: false,
-        creditContainer: credits, requestRenderMode: true, maximumRenderTimeChange: 30, targetFrameRate: 30, msaaSamples: 2,
+        creditContainer: credits, requestRenderMode: true,
+        useBrowserRecommendedResolution: false, // 按屏幕真实像素渲染：Windows 开了 125% / 150% 缩放时不再被拉糊 maximumRenderTimeChange: 30, targetFrameRate: 30, msaaSamples: 2,
         contextOptions: { webgl: { alpha: true, powerPreference: 'high-performance' } }, // 透明：和终端共用同一片星空
       });
     } catch (e) {
@@ -124,7 +171,7 @@
     if (scene.sun) scene.sun.show = false;
     if (scene.moon) scene.moon.show = false;
     scene.backgroundColor = C.Color.TRANSPARENT;
-    viewer.imageryLayers.add(nightLayer(online));
+    addNightLayers(online);
     // 实时昼夜：按电脑当前时间算太阳位置；拉近看时也保持昼夜（不让光照在近处自动关掉）
     viewer.clock.clockStep = C.ClockStep.SYSTEM_CLOCK;
     viewer.clock.shouldAnimate = true;
@@ -145,7 +192,7 @@
     if (scene.skyAtmosphere) { scene.skyAtmosphere.hueShift = 0; scene.skyAtmosphere.saturationShift = 0.1; scene.skyAtmosphere.brightnessShift = 0; } // 自然的蓝色大气
     globe.depthTestAgainstTerrain = false;
     globe.tileCacheSize = 250;
-    globe.maximumScreenSpaceError = 2.5; // 稍微少加载一些瓦片，放大时更流畅
+    globe.maximumScreenSpaceError = 2; // 越小越清晰（加载更高一级的瓦片），2 是清晰和流畅之间的折中
     globe.preloadSiblings = false;
     scene.fog.enabled = true;
     scene.screenSpaceCameraController.minimumZoomDistance = 600;
@@ -515,6 +562,18 @@
       zoomAtCursor(Math.exp(step));
     });
 
+    // 夜面随远近混合：远处保持 NASA 夜景原样；拉近（约 2500 公里以内）时夜景底色逐渐变透明，
+    //   露出月光卫星图，能看到山脉、河流、城市的轮廓；灯光也稍微透一点，城市街区不会被一团光盖住
+    const NEAR = Math.log(1.2e5), FAR = Math.log(2.5e6);
+    scene.preUpdate.addEventListener(() => {
+      if (!L.nightBase) return;
+      const h = camera.positionCartographic.height;
+      const t = Math.min(1, Math.max(0, (Math.log(Math.max(h, 1)) - NEAR) / (FAR - NEAR))); // 0 = 近，1 = 远
+      L.nightBase.nightAlpha = 0.3 + 0.7 * t;
+      L.lights.nightAlpha = 0.45 + 0.55 * t;
+      L.moon.show = t < 1;
+    });
+
     scene.preUpdate.addEventListener((s, time) => {
       if (!spin || performance.now() - idleAt < 4000) return;
       if (camera.positionCartographic.height < 5e6) return;
@@ -542,7 +601,7 @@
       online = on;
       viewer.imageryLayers.removeAll();
       viewer.imageryLayers.add(satLayer(on));
-      viewer.imageryLayers.add(nightLayer(on));
+      addNightLayers(on);
       viewer.terrainProvider = terrain(on);
     };
     // 布局变了（地图全屏 / 终端最大化）：保持当前看的位置和远近，重新对准中心
@@ -583,6 +642,18 @@
     };
     scene.preUpdate.addEventListener(() => { if (orbit) { idleAt = performance.now(); camera.rotate(C.Cartesian3.UNIT_Z, orbit.rate); } });
     api.setSpin = function (on) { spin = !!on; idleAt = 0; };
+    // 地球在屏幕上的位置（网页坐标）：{ cx, cy, r } 圆心和半径（像素）。小 G 用它绕着地球飞。
+    // 拉得太近（地球比屏幕大很多）或地心不在屏幕上时返回 null
+    const tmpWin = new C.Cartesian2();
+    api.screenInfo = function () {
+      const d = C.Cartesian3.magnitude(camera.positionWC);
+      if (!(d > R_EARTH * 1.15)) return null;
+      const p = C.SceneTransforms.worldToWindowCoordinates(scene, C.Cartesian3.ZERO, tmpWin);
+      if (!p) return null;
+      const { f } = frame(), cr = scene.canvas.getBoundingClientRect();
+      const r = f * Math.tan(Math.asin(R_EARTH / d));
+      return { cx: cr.left + p.x, cy: cr.top + p.y, r };
+    };
     return api;
   };
 })();

@@ -585,6 +585,7 @@
   /* ================= 地球 ================= */
   let globe = null;
   try { globe = window.Globe($('globe'), { online: true }); globe.onSelect = name => select(name); } catch (e) { console.error(e); }
+  if (globe && window.Astro && window.Astro.setGlobe) window.Astro.setGlobe(globe); // 小 G 绕着地球飞
   $('zoomIn').onclick = () => globe && globe.zoom(1);
   $('zoomOut').onclick = () => globe && globe.zoom(-1);
   $('homeBtn').onclick = () => globe && globe.home();

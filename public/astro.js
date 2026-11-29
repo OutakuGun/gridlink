@@ -142,15 +142,63 @@
   body.add(new THREE.Points(pGeo, pMat));
   for (let i = 0; i < N; i++) pLife[i] = Math.random();
 
-  /* ---------- 在屏幕上飞 ---------- */
+  /* ---------- 飞行：绕着地球转 + 在太空里闲逛 ---------- */
+  // 绕地球：在一条倾斜的 3D 圆轨道上飞。转到前面时变大变亮；转到背后时变小变暗，被地球挡住（遮罩按地球圆盘裁掉）。
+  // 绕一两圈后脱离轨道去太空里逛一会儿，再飞回来入轨，每次轨道的倾角、高度、方向都不一样。
+  // 地球放得很大（占满屏幕）或拿不到地球位置时，只在太空里闲逛。
   const pos = { x: innerWidth * 0.62, y: innerHeight * 0.32 }, vel = { x: 0, y: 0 };
-  let target = null, pauseUntil = 0, hovered = false, depthScale = 1, depth = 1;
+  let target = null, pauseUntil = 0, hovered = false, depthScale = 1, depth = 1, hidden = false;
+  let globe = null;
+  const orb = { mode: 'wander', until: performance.now() + 5000, th: 0, open: 0.3, roll: 0.2, k: 1.35, dir: 1, travelled: 0, laps: 1.5, z: 1, tx: 0, tz: 1 };
   function newTarget() {
     const m = 80, upper = Math.random() < 0.6;
     target = { x: m + Math.random() * (innerWidth - 2 * m), y: m + Math.random() * ((upper ? innerHeight * 0.55 : innerHeight) - 2 * m) };
   }
+  // 轨道上 θ 处的点：先在水平面上画圆（x 向右、z 朝向你），绕 x 轴张开 open 角（看到椭圆），再在屏幕里转 roll 角
+  // 返回网页坐标 x/y、纵深 z（-1 背后 ～ 1 前面）、切线方向（用来转身）、是否被地球挡住
+  function orbitPoint(g, th) {
+    const R = orbitRadius(g), c = Math.cos(th), s = Math.sin(th), co = Math.cos(orb.open), so = Math.sin(orb.open);
+    const x = R * c, y = -R * s * so, z = R * s * co;
+    const cr = Math.cos(orb.roll), sr = Math.sin(orb.roll);
+    const X = x * cr - y * sr, Y = x * sr + y * cr;
+    // 切线（θ 增大的方向 × 飞行方向）
+    const dx = -s * orb.dir, dy = -c * so * orb.dir, dz = c * co * orb.dir;
+    return { x: g.cx + X, y: g.cy - Y, z: z / R, tx: dx * cr - dy * sr, tz: dz, behind: z < 0 && Math.hypot(X, Y) < g.r + 6 };
+  }
+  // 轨道半径：比地球大一圈；横向放不下时收小一点（但至少比地球大 12%）
+  const orbitRadius = g => Math.max(g.r * 1.12, Math.min(g.r * orb.k, Math.max(g.cx - 50, innerWidth - 50 - g.cx)));
+  const canOrbit = g => !!g && g.r > 45 && g.r < Math.min(innerWidth, innerHeight) * 0.62 &&
+    g.cx > 0 && g.cx < innerWidth && g.cy > 0 && g.cy < innerHeight;
+  function startJoin(g) {
+    orb.open = 0.18 + Math.random() * 0.32;            // 张开角：越大越像从上往下看轨道
+    orb.roll = (Math.random() - 0.5) * 0.9;            // 轨道在屏幕上的倾斜
+    orb.k = 1.22 + Math.random() * 0.3;                // 轨道高度
+    orb.dir = Math.random() < 0.5 ? 1 : -1;
+    orb.laps = 1 + Math.random() * 1.5;
+    orb.travelled = 0;
+    // 入轨点：轨道前半圈里离小 G 最近的点
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < 24; i++) {
+      const th = i / 24 * Math.PI * 2, p = orbitPoint(g, th);
+      const d = Math.hypot(p.x - pos.x, p.y - pos.y) + (p.z < 0 ? 1e4 : 0);
+      if (d < bd) { bd = d; best = th; }
+    }
+    orb.th = best; orb.mode = 'join';
+  }
+  // 地球背后的部分用遮罩裁掉：遮罩坐标是画布自己的（缩放前），所以要换算一下
+  let masked = '';
+  function applyMask(g, behind) {
+    let m = '';
+    if (g && behind) {
+      const u = SIZE / 2 + (g.cx - pos.x) / depthScale, v = SIZE / 2 + (g.cy - pos.y) / depthScale, rr = g.r / depthScale;
+      m = `radial-gradient(circle at ${u.toFixed(1)}px ${v.toFixed(1)}px, transparent ${rr.toFixed(1)}px, #000 ${(rr + 2).toFixed(1)}px)`;
+    }
+    if (m === masked) return;
+    masked = m;
+    cv.style.webkitMaskImage = cv.style.maskImage = m || 'none';
+  }
   // 悬停 / 点击按位置判断：画布不接收鼠标，不挡任何按钮
-  const near = e => Math.hypot(e.clientX - pos.x, e.clientY - (pos.y - 8)) < HIT * depthScale;
+  const near = e => !hidden && Math.hypot(e.clientX - pos.x, e.clientY - (pos.y - 8)) < HIT * depthScale;
   const clickable = el => !!(el && el.closest && el.closest('button,a,input,select,textarea,label,.hi,.tab,.xterm,.mctl,.tbar,.sheet,.modal-back,.chip,.seg,.edit,.search'));
   addEventListener('pointermove', e => { hovered = near(e); }, { passive: true });
   document.addEventListener('click', e => { if (near(e) && !clickable(e.target)) { nextTip(); setMood('happy', 1400); } });
@@ -221,32 +269,69 @@
     if (now - lastDraw < 41) return;
     const dt = Math.min(0.1, (now - last) / 1000); last = now; lastDraw = now;
     const flying = !RM && fxMode() !== 'off';
-    // 远近纵深：慢慢飞远再飞近（远小、远暗、远慢），像真的漂在太空里
-    depth = flying ? 0.5 + 0.5 * Math.sin(now / 1000 * 0.11 + 1.3) : 1;
-    depthScale = 0.55 + 0.45 * depth;
     if (moodUntil && now > moodUntil && mood !== 'idle') setMood('idle', 0);
-    if (tipsOn && !speaking && now > nextTipAt) nextTip();
+    if (tipsOn && !speaking && !masked && now > nextTipAt) nextTip(); // 在地球背后时不说话，等飞到前面
+    const t = now / 1000, kk = Math.min(1, dt * 3);
+    const g = flying && globe && globe.screenInfo ? globe.screenInfo() : null, orbitOk = canOrbit(g);
+    let behind = false, facing = null;
 
-    // 飞行：朝目标慢慢转向；说话或被鼠标停住时悬停
     if (flying) {
-      if (!target) newTarget();
-      const dx = target.x - pos.x, dy = target.y - pos.y, d = Math.hypot(dx, dy);
-      const hold = hovered || speaking || now < pauseUntil;
-      if (d < 30 && now >= pauseUntil && !hold) { pauseUntil = now + 1800 + Math.random() * 3500; newTarget(); }
-      const speed = hold ? 0 : 34 * depthScale; // 失重状态下缓慢漂浮
-      const k = Math.min(1, dt * 1.4);
-      vel.x = ease(vel.x, d ? dx / d * speed : 0, k); vel.y = ease(vel.y, d ? dy / d * speed : 0, k);
-      pos.x += vel.x * dt; pos.y += vel.y * dt;
-    } else { pos.x = innerWidth - 120; pos.y = innerHeight - 150; vel.x = vel.y = 0; }
-    pos.x = Math.max(40, Math.min(innerWidth - 40, pos.x)); pos.y = Math.max(40, Math.min(innerHeight - 40, pos.y));
+      // 切换：闲逛一会儿 → 飞回地球入轨 → 绕一两圈（停在前面时）→ 再去闲逛
+      if (orb.mode !== 'wander' && !orbitOk) { orb.mode = 'wander'; orb.until = now + 12000; newTarget(); }
+      if (orb.mode === 'wander' && now > orb.until && orbitOk && !speaking) startJoin(g);
+      const px = pos.x, py = pos.y;
+      if (orb.mode === 'wander') {
+        // 在太空里漂：朝目标慢慢转向，远近慢慢变化（远小、远暗、远慢）；说话或被鼠标停住时悬停
+        depth = ease(depth, 0.5 + 0.5 * Math.sin(t * 0.11 + 1.3), Math.min(1, dt * 0.8));
+        depthScale = 0.55 + 0.45 * depth;
+        if (!target) newTarget();
+        const dx = target.x - pos.x, dy = target.y - pos.y, d = Math.hypot(dx, dy);
+        const hold = hovered || speaking || now < pauseUntil;
+        if (d < 30 && now >= pauseUntil && !hold) { pauseUntil = now + 1200 + Math.random() * 2500; newTarget(); }
+        const speed = hold ? 0 : 55 * depthScale;
+        const k = Math.min(1, dt * 1.4);
+        vel.x = ease(vel.x, d ? dx / d * speed : 0, k); vel.y = ease(vel.y, d ? dy / d * speed : 0, k);
+        pos.x += vel.x * dt; pos.y += vel.y * dt;
+        pos.x = Math.max(40, Math.min(innerWidth - 40, pos.x)); pos.y = Math.max(40, Math.min(innerHeight - 40, pos.y));
+      } else {
+        const p0 = orbitPoint(g, orb.th);
+        if (orb.mode === 'join') {
+          // 飞向入轨点（入轨点自己也在慢慢往前走），到了就进入轨道
+          orb.th += dt * 0.08 * orb.dir;
+          const dx = p0.x - pos.x, dy = p0.y - pos.y, d = Math.hypot(dx, dy), sp = Math.min(d, 140 * dt);
+          if (d > 0.5) { pos.x += dx / d * sp; pos.y += dy / d * sp; }
+          depth = ease(depth, (p0.z + 1) / 2, Math.min(1, dt * 1.5));
+          if (d < 10) orb.mode = 'orbit';
+        } else {
+          // 绕地球：说话 / 被鼠标停住时悬停（但在地球背后时继续飞，飞到前面再停，免得被挡住）
+          const hold = (hovered || speaking) && !p0.behind && p0.z > -0.2;
+          // 一圈约 36 秒；正在说话却在地球背后时加速绕到前面
+          if (!hold) { const w = (Math.PI * 2 / 36) * dt * (speaking && p0.z < 0 ? 3 : 1); orb.th += w * orb.dir; orb.travelled += w; }
+          const p = orbitPoint(g, orb.th), k = Math.min(1, dt * 6); // 地球缩放、转动时平滑跟上，不会瞬移
+          pos.x = ease(pos.x, p.x, k); pos.y = ease(pos.y, p.y, k);
+          depth = ease(depth, (p.z + 1) / 2, k);
+          behind = p.behind;
+          // 转身朝飞行方向：朝你飞来时看得到脸，飞离时看到背包和尾焰
+          facing = hold ? 0 : Math.atan2(p.tx, p.tz);
+          if (orb.travelled > orb.laps * Math.PI * 2 && p.z > 0.3 && !speaking) { orb.mode = 'wander'; orb.until = now + 16000 + Math.random() * 14000; newTarget(); }
+        }
+        depthScale = 0.5 + 0.6 * depth; // 背后 0.5 倍 ～ 前面 1.1 倍
+        vel.x = ease(vel.x, (pos.x - px) / Math.max(dt, 1e-3), Math.min(1, dt * 4));
+        vel.y = ease(vel.y, (pos.y - py) / Math.max(dt, 1e-3), Math.min(1, dt * 4));
+      }
+    } else { pos.x = innerWidth - 120; pos.y = innerHeight - 150; vel.x = vel.y = 0; depth = 1; depthScale = 1; }
+    hidden = behind && Math.hypot(pos.x - g.cx, pos.y - g.cy) < g.r - HIT * depthScale; // 整个躲在地球背后
     cv.style.transform = `translate(${pos.x - SIZE / 2}px,${pos.y - SIZE / 2}px) scale(${depthScale.toFixed(3)})`;
-    cv.style.opacity = (0.62 + 0.38 * depth).toFixed(2);
+    cv.style.opacity = (0.55 + 0.45 * depth).toFixed(2);
+    applyMask(g, behind);
+    bubble.style.visibility = hidden ? 'hidden' : ''; // 整个躲在地球背后时，气泡也先藏起来
     placeBubble();
 
     // 姿态：朝飞行方向转身、侧倾；悬停或说话时面向你
-    const sx = vel.x / 34, sy = vel.y / 34, t = now / 1000, kk = Math.min(1, dt * 3);
-    const facing = (hovered || speaking) ? 0 : Math.max(-1, Math.min(1, sx)) * 0.8;
-    astro.rotation.y = ease(astro.rotation.y, facing, kk);
+    const sx = Math.max(-1.5, Math.min(1.5, vel.x / 34)), sy = Math.max(-1.5, Math.min(1.5, vel.y / 34));
+    if (facing === null) facing = (hovered || speaking) ? 0 : Math.max(-1, Math.min(1, sx)) * 0.8;
+    let dr = facing - astro.rotation.y; dr = Math.atan2(Math.sin(dr), Math.cos(dr)); // 走最短的方向转身
+    astro.rotation.y += dr * kk;
     astro.rotation.z = ease(astro.rotation.z, -sx * 0.32, kk);
     astro.rotation.x = ease(astro.rotation.x, sy * 0.22, kk);
     body.position.y = Math.sin(t * 1.2) * 0.1;
@@ -289,5 +374,6 @@
     say: (text, m, ms) => say(text, m, ms),
     mood: (m, ms) => setMood(m, ms),
     tips: on => { tipsOn = !!on; }, // 宣传演示时关掉自动提示
+    setGlobe: gl => { globe = gl; }, // 地球（earth.js）：用它的 screenInfo() 绕着地球飞
   };
 })();

@@ -623,3 +623,11 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .tmid{gap:18px}
 .tmid .search{flex:0 1 300px;width:300px}
 @media (max-width:1380px){.tmid .search{width:220px}.tmid .search kbd{display:none}}
+
+/* ---------- 彩色底按钮：悬停 / 按下时保留彩色底（放在最后，优先级压过上面的通用规则） ----------
+   .btn:hover 用 background 简写，会把渐变一起清掉；.tbar .btn 也把背景设成透明。
+   这些按钮的文字是深色的，底色一没就变成“深色字压在深色底上”，看起来像文字变黑了。 */
+.btn.pri:hover:not(:disabled){background-color:transparent;background-image:var(--grad);background-size:170% 100%;background-position:100% 0;color:#00141c}
+.btn[aria-pressed="true"]:not(:disabled),.tbar .btn[aria-pressed="true"]:not(:disabled){color:#2b1d00;background:linear-gradient(120deg,#ffe08a,#ffb98a);box-shadow:0 0 18px -4px rgba(255,210,122,.8)}
+.btn.danger-fill:hover:not(:disabled){background:linear-gradient(120deg,#ff4d6a,#ff7a59);color:#1a0010;box-shadow:0 0 22px -4px rgba(255,77,106,.85)}
+.mctl button[aria-pressed]:hover,.mctl #maxBtn[aria-pressed]:hover{color:#00141c}

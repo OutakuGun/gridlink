@@ -2,7 +2,8 @@
 // 下载离线底图（开发时运行一次，结果提交到 public/earth/）
 //   node tools/fetch-tiles.js [最大层级] [sat|night]
 //   sat   卫星图，默认 0～5 级 → public/earth/sat
-//         Sentinel-2 cloudless 2016 by EOX IT Services GmbH（CC BY 4.0，可商用，需要署名）
+//         Sentinel-2 cloudless 2023 by EOX IT Services GmbH（CC BY-NC-SA 4.0，仅限非商业使用，需要署名）
+//         （2016 版是 CC BY 4.0 可商用，但近岸有灰色光环、白色缺块和云，海峡会被连成“陆地”）
 //   night 夜景城市灯光，默认 0～3 级 → public/earth/night
 //         NASA VIIRS Black Marble 2016（NASA Earth Observatory / GIBS，公有领域）
 const fs = require('fs');
@@ -11,8 +12,8 @@ const https = require('https');
 
 const KIND = process.argv[3] || 'sat';
 const SRC = {
-  sat: { max: 5, ext: 'jpg', url: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/${z}/${y}/${x}.jpg`,
-    attribution: 'Sentinel-2 cloudless 2016 - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 & 2017), licensed under CC BY 4.0\n' },
+  sat: { max: 5, ext: 'jpg', url: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/${z}/${y}/${x}.jpg`,
+    attribution: 'Sentinel-2 cloudless 2023 - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2023), licensed under CC BY-NC-SA 4.0 (non-commercial use only)\n' },
   night: { max: 3, ext: 'png', url: (z, x, y) => `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/${z}/${y}/${x}.png`,
     attribution: 'VIIRS Black Marble 2016 - NASA Earth Observatory / NASA GIBS (public domain)\n' },
 }[KIND];
