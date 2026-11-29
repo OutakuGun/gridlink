@@ -26,10 +26,11 @@
       credit: new C.Credit('卫星图 Sentinel-2 cloudless 2023 © EOX IT Services（CC BY-NC-SA 4.0），含修改后的 Copernicus Sentinel 2023 数据'),
     });
     const satLayer = on => new C.ImageryLayer(satProvider(on), { brightness: 1.08, saturation: 1.15, contrast: 1.05, nightAlpha: 0.0 }); // 白天的卫星图：夜晚那一侧不显示
-    // 月光卫星图：同一套卫星瓦片（浏览器有缓存，不会重复下载），只在夜晚那一侧、拉近时显示。
+    // 月光卫星图：同一套卫星瓦片（和白天图层同一批网址，浏览器有缓存，不会重复下载），只在夜晚那一侧显示。
     //   夜面会被光照统一压到 30%，这里调亮、降低饱和度，看起来像月光下的山川和城市。
-    //   离得远时被夜景底色完全盖住，所以只在拉近时打开（见 updateNightMix）。
-    const moonLayer = on => new C.ImageryLayer(satProvider(on), { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 2.3, saturation: 0.6, contrast: 1.2, show: false });
+    //   一直开着（离得远时被夜景底色盖住）：以前只在拉近时才打开，手里没有低一级的瓦片可以先垫着，
+    //   高清瓦片下载完之前（或下载失败时）就露出地球的黑色底色，夜里拉近会出现大块黑色
+    const moonLayer = on => new C.ImageryLayer(satProvider(on), { dayAlpha: 0.0, nightAlpha: 1.0, brightness: 2.3, saturation: 0.6, contrast: 1.2 });
     // 夜景：城市灯光（NASA Black Marble 2016，最高 8 级 ≈ 500 米一个像素），只在夜晚那一侧显示
     // 逐像素加工 NASA 夜景图（原图：灯光偏暖 R>B，陆地 / 海洋 / 冰雪偏蓝 B>R），拆成两张图、两个图层：
     //   ① 底色（不透明）：月光下的大地，亮度压到统一的很暗范围（不同层级的瓦片亮度不一样，不压会拼出明暗色块；冰雪也不会发亮）
@@ -122,27 +123,149 @@
       [L.moon, L.nightBase, L.lights].forEach(l => viewer.imageryLayers.add(l));
     }
     const L = {};
+
+    /* ---------- 拉近后的高清图层（只在联网时） ----------
+       Sentinel-2 最细 10 米一个像素，看不清楼；拉近到地形第 HI_MIN 级以上时叠上 Esri 高清航拍（城市里约 0.3～0.6 米）。
+       夜里没有楼栋级别的真实夜景照片，所以用同一张航拍图合成：屋顶、马路、桥这类灰色 / 亮色的人造表面发出暖光，
+       植被和水面保持黑暗；哪里亮、亮多少由 NASA 夜景决定（市中心亮、郊区暗、荒野不亮）。
+       灯光落在楼和路上，而不是一层飘在空中的黄雾。 */
+    const HI_MIN = 12, HI_MAX = 18;
+    const hiProvider = () => new C.UrlTemplateImageryProvider({
+      url: '/tiles/hi/{z}/{x}/{y}.jpg', tilingScheme: new C.WebMercatorTilingScheme(), minimumLevel: HI_MIN - 1, maximumLevel: HI_MAX,
+      credit: new C.Credit('高清航拍 Esri World Imagery（Esri、Maxar、Earthstar Geographics 及 GIS 用户社区）'),
+    });
+    // NASA 夜景 8 级瓦片 → 每个像素的灯光强度 0～1（自己下载解码，地理方向：第 0 行在北边）
+    const nasaCache = new Map();
+    function nasaK(x8, y8) {
+      const key = x8 + '/' + y8;
+      if (!nasaCache.has(key)) {
+        nasaCache.set(key, fetch(`/tiles/night/8/${x8}/${y8}.png`).then(r => (r.ok ? r.blob() : null)).then(b => b && createImageBitmap(b)).then(bmp => {
+          if (!bmp) return null;
+          const c = document.createElement('canvas'); c.width = c.height = 256;
+          const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, 0, 0, 256, 256); if (bmp.close) bmp.close();
+          const d = g.getImageData(0, 0, 256, 256).data, k = new Float32Array(256 * 256);
+          for (let i = 0, p = 0; p < k.length; i += 4, p++) {
+            const r = d[i], gr = d[i + 1], bl = d[i + 2], l = (r + gr + bl) / 3;
+            const warm = Math.max(Math.min(1, Math.max(0, (r - bl - 4) / 22)), Math.min(1, Math.max(0, (Math.min(r, gr, bl) - 165) / 50)));
+            k[p] = warm * Math.min(1, Math.max(0, (l - 30) / 150));
+          }
+          return k;
+        }).catch(() => null));
+        if (nasaCache.size > 48) nasaCache.delete(nasaCache.keys().next().value);
+      }
+      return nasaCache.get(key);
+    }
+    const hash2 = (a, b) => { let h = Math.imul(a, 374761393) + Math.imul(b, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+    const cl = v => (v < 0 ? 0 : v > 1 ? 1 : v);
+    // img：Cesium 解码好的航拍瓦片；flipped：Cesium 自己解码的 ImageBitmap 已经上下翻转（第 0 行在南边）
+    function nightCity(img, x, y, level, flipped, k) {
+      const w = 256, c = document.createElement('canvas'); c.width = c.height = w;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(img, 0, 0, w, w);
+      let src; try { src = g.getImageData(0, 0, w, w); } catch { return c; }
+      const d = src.data, lit = g.createImageData(w, w), Ld = lit.data;
+      const n = 1 << (level - 8), ox = (x % n) * 256, oy = (y % n) * 256;
+      for (let j = 0; j < w; j++) {
+        const gy = flipped ? w - 1 - j : j;                       // 地理方向的行号
+        const v = Math.min(255, Math.max(0, (oy + gy + 0.5) / n - 0.5)), v0 = Math.floor(v), v1 = Math.min(255, v0 + 1), fv = v - v0;
+        for (let i = 0; i < w; i++) {
+          const p = (j * w + i) * 4, r = d[p], gr = d[p + 1], bl = d[p + 2];
+          // NASA 灯光强度（双线性插值：放大后是平滑过渡，不是 500 米的方块）
+          let N = 0;
+          if (k) {
+            const u = Math.min(255, Math.max(0, (ox + i + 0.5) / n - 0.5)), u0 = Math.floor(u), u1 = Math.min(255, u0 + 1), fu = u - u0;
+            N = (k[v0 * 256 + u0] * (1 - fu) + k[v0 * 256 + u1] * fu) * (1 - fv) + (k[v1 * 256 + u0] * (1 - fu) + k[v1 * 256 + u1] * fu) * fv;
+          }
+          const lum = 0.299 * r + 0.587 * gr + 0.114 * bl, mx = Math.max(r, gr, bl), sat = mx ? (mx - Math.min(r, gr, bl)) / mx : 0;
+          const veg = cl((gr - Math.max(r, bl)) / 14);                // 偏绿 = 植被
+          const water = cl((bl - r - 6) / 20) * cl((120 - lum) / 50); // 偏蓝又暗 = 水
+          // 俯视的城市夜景：街道是一条条橙色路灯光带，楼顶大多偏暗、零星亮着窗户和灯，每栋楼亮度不同
+          const gray = cl(1.2 - sat * 2.4) * (1 - veg) * (1 - water);  // 灰色的人造表面
+          // 中性灰（红蓝接近、饱和度很低）：柏油路、水泥、阴影。冬天的树林和土地偏褐色，不算（不然整座山都亮着橙光）
+          const neutral = cl(1 - Math.abs(r - bl) / 16) * cl(1.25 - sat * 4.5);
+          const roof = cl((lum - 70) / 90) * gray * (0.4 + 0.6 * neutral); // 亮的：屋顶、广场
+          const street = cl((lum - 12) / 25) * cl((95 - lum) / 35) * gray * neutral; // 暗灰的：马路、楼间（多在阴影里）
+          const city = cl(N * 1.8);
+          const gx = x * 256 + i, gyy = y * 256 + gy;
+          const block = 0.35 + 0.9 * hash2(gx >> 3, gyy >> 3);           // 每栋楼（约 8 像素一块）亮度不同
+          const spark = hash2(gx, gyy) > 0.994 - city * 0.014 ? 1 : 0;    // 窗户、路灯：越繁华越多
+          const lRoof = cl(roof * city * 0.5 * block + spark * (roof + street * 0.6) * city * 1.6);
+          const lStreet = cl(street * city * 1.05);
+          const li = cl(lRoof + lStreet);
+          // 灯光颜色：屋顶 / 灯点暖白，街道钠灯橙
+          const sw = li > 0 ? lStreet / li : 0;
+          const lr = 255, lg = 222 * (1 - sw) + 150 * sw, lb = 170 * (1 - sw) + 62 * sw;
+          // 月光下的底色：降低饱和度、偏蓝。没灯的郊野和月光图层一样亮（看得清山），越繁华底色越暗（灯光更突出）
+          const mf = 0.6 - 0.48 * city, dr = lum + (r - lum) * 0.6, dg = lum + (gr - lum) * 0.6, db = lum + (bl - lum) * 0.6;
+          const br = dr * mf * 0.9, bg = dg * mf, bb = db * mf * 1.25 + 4;
+          d[p] = br + (lr - br) * li; d[p + 1] = bg + (lg - bg) * li; d[p + 2] = bb + (lb - bb) * li;
+          Ld[p] = lr; Ld[p + 1] = lg; Ld[p + 2] = lb; Ld[p + 3] = 255 * li;
+        }
+      }
+      g.putImageData(src, 0, 0);
+      // 贴着建筑的小光晕（半径很小，不是一层雾）
+      const lc = document.createElement('canvas'); lc.width = lc.height = w;
+      lc.getContext('2d').putImageData(lit, 0, 0);
+      g.globalCompositeOperation = 'lighter';
+      g.globalAlpha = 0.55; g.filter = 'blur(2.5px)'; g.drawImage(lc, 0, 0);
+      g.globalAlpha = 1; g.filter = 'none'; g.globalCompositeOperation = 'source-over';
+      return c;
+    }
+    function nightCityProvider() {
+      const p = hiProvider(), orig = p.requestImage.bind(p);
+      p.requestImage = (x, y, level, request) => {
+        const r = orig(x, y, level, request);
+        if (!r) return r;
+        const kp = level >= 8 ? nasaK(x >> (level - 8), y >> (level - 8)) : Promise.resolve(null);
+        return Promise.all([r, kp]).then(([img, k]) => {
+          if (!img) return img;
+          const isBmp = typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap;
+          const c = nightCity(img, x, y, level, isBmp, k);
+          return isBmp && window.createImageBitmap ? createImageBitmap(c) : c;
+        });
+      };
+      return p;
+    }
+    function addHiLayers(on) {
+      if (!on) return;
+      L.hiDay = new C.ImageryLayer(hiProvider(), { nightAlpha: 0.0, minimumTerrainLevel: HI_MIN, brightness: 1.05, saturation: 1.1 });
+      L.hiNight = new C.ImageryLayer(nightCityProvider(), { dayAlpha: 0.0, nightAlpha: 1.0, minimumTerrainLevel: HI_MIN, brightness: 3.3 }); // 夜面 ×0.3，补回原亮度
+      viewer.imageryLayers.add(L.hiDay); viewer.imageryLayers.add(L.hiNight);
+    }
     const W = 65, zeros = new Float32Array(W * W);
     const dcv = document.createElement('canvas'); dcv.width = dcv.height = 256;
     const dctx = dcv.getContext('2d', { willReadFrequently: true });
+    // 解码一块高程瓦片（Terrarium 编码）→ 256×256 高度（米），最近用过的留在内存里
+    const demCache = new Map();
+    function demTile(level, x, y) {
+      const key = level + '/' + x + '/' + y;
+      if (!demCache.has(key)) {
+        demCache.set(key, fetch(`/tiles/dem/${level}/${x}/${y}.png`).then(r => (r.ok ? r.blob() : null)).then(b => b && createImageBitmap(b)).then(bmp => {
+          if (!bmp) return null;
+          dctx.drawImage(bmp, 0, 0, 256, 256); if (bmp.close) bmp.close();
+          const d = dctx.getImageData(0, 0, 256, 256).data, hs = new Float32Array(256 * 256);
+          for (let i = 0, p = 0; p < hs.length; i += 4, p++) { const h = d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768; hs[p] = h > 0 ? h : 0; }
+          return hs;
+        }).catch(() => null));
+        if (demCache.size > 64) demCache.delete(demCache.keys().next().value);
+      }
+      return demCache.get(key);
+    }
+    // 高程数据最细 15 级；更细的地形块从 15 级那块里截一小片插值出来（以前直接返回 0，放到最大时山会被压平）
     async function loadDem(x, y, level) {
-      if (!online || level < 4 || level > 15) return zeros; // 低层级看不出起伏，省请求
-      try {
-        const r = await fetch(`/tiles/dem/${level}/${x}/${y}.png`);
-        if (!r.ok) return zeros;
-        const bmp = await createImageBitmap(await r.blob());
-        dctx.drawImage(bmp, 0, 0, 256, 256); if (bmp.close) bmp.close();
-        const d = dctx.getImageData(0, 0, 256, 256).data, out = new Float32Array(W * W);
-        for (let j = 0; j < W; j++) {
-          const py = Math.min(255, Math.round(j * 255 / (W - 1)));
-          for (let i = 0; i < W; i++) {
-            const k = (py * 256 + Math.min(255, Math.round(i * 255 / (W - 1)))) * 4;
-            const h = d[k] * 256 + d[k + 1] + d[k + 2] / 256 - 32768;
-            out[j * W + i] = h > 0 ? h : 0;
-          }
+      if (!online || level < 4) return zeros; // 低层级看不出起伏，省请求
+      const L15 = Math.min(level, 15), sh = level - L15, n = 1 << sh;
+      const hs = await demTile(L15, x >> sh, y >> sh);
+      if (!hs) return zeros;
+      const ox = (x % n) * 255 / n, oy = (y % n) * 255 / n, span = 255 / n, out = new Float32Array(W * W);
+      for (let j = 0; j < W; j++) {
+        const py = oy + j * span / (W - 1), y0 = Math.floor(py), y1 = Math.min(255, y0 + 1), fy = py - y0;
+        for (let i = 0; i < W; i++) {
+          const px = ox + i * span / (W - 1), x0 = Math.floor(px), x1 = Math.min(255, x0 + 1), fx = px - x0;
+          out[j * W + i] = (hs[y0 * 256 + x0] * (1 - fx) + hs[y0 * 256 + x1] * fx) * (1 - fy) + (hs[y1 * 256 + x0] * (1 - fx) + hs[y1 * 256 + x1] * fx) * fy;
         }
-        return out;
-      } catch { return zeros; }
+      }
+      return out;
     }
     const terrain = on => (on ? new C.CustomHeightmapTerrainProvider({
       width: W, height: W, tilingScheme: new C.WebMercatorTilingScheme(), callback: loadDem,
@@ -172,6 +295,7 @@
     if (scene.moon) scene.moon.show = false;
     scene.backgroundColor = C.Color.TRANSPARENT;
     addNightLayers(online);
+    addHiLayers(online);
     // 实时昼夜：按电脑当前时间算太阳位置；拉近看时也保持昼夜（不让光照在近处自动关掉）
     viewer.clock.clockStep = C.ClockStep.SYSTEM_CLOCK;
     viewer.clock.shouldAnimate = true;
@@ -185,7 +309,7 @@
     //   · 夜面“已照亮”程度 = clamp((距离 - InDistance) / (OutDistance - InDistance), 0.05, 1)
     //     （为 0.05 时夜面地表 95% 被暗色大气替换，城市灯光就看不见了）→ InDistance 设成 0.5，结果永远是 1，灯光完整保留
     globe.nightFadeOutDistance = 1; globe.nightFadeInDistance = 0.5;
-    scene.verticalExaggeration = 1.6;
+    scene.verticalExaggeration = 1.6; // 远看时山势放大 1.6 倍；拉近后逐渐回到真实高度（见下面的 preUpdate）
     globe.baseColor = color('#03070f');
     globe.showGroundAtmosphere = true; // 白天一侧的蓝色大气感
     globe.atmosphereHueShift = 0; globe.atmosphereSaturationShift = 0.05;
@@ -564,6 +688,13 @@
 
     // 夜面随远近混合：远处保持 NASA 夜景原样；拉近（约 2500 公里以内）时夜景底色逐渐变透明，
     //   露出月光卫星图，能看到山脉、河流、城市的轮廓；灯光也稍微透一点，城市街区不会被一团光盖住
+    // 垂直夸张：30 公里以上 1.6 倍（看得出山势），3 公里以内 1 倍。高程数据（SRTM）在城市里把楼也算成了地面，
+    //   拉近看高清航拍时再放大 1.6 倍，市区会鼓出一个个包，楼房看起来像融化了
+    scene.preUpdate.addEventListener(() => {
+      const h = camera.positionCartographic.height;
+      const ve = 1 + 0.6 * Math.min(1, Math.max(0, (Math.log(Math.max(h, 1)) - Math.log(3e3)) / (Math.log(3e4) - Math.log(3e3))));
+      if (Math.abs(scene.verticalExaggeration - ve) > 0.01) scene.verticalExaggeration = ve;
+    });
     const NEAR = Math.log(1.2e5), FAR = Math.log(2.5e6);
     scene.preUpdate.addEventListener(() => {
       if (!L.nightBase) return;
@@ -571,7 +702,6 @@
       const t = Math.min(1, Math.max(0, (Math.log(Math.max(h, 1)) - NEAR) / (FAR - NEAR))); // 0 = 近，1 = 远
       L.nightBase.nightAlpha = 0.3 + 0.7 * t;
       L.lights.nightAlpha = 0.45 + 0.55 * t;
-      L.moon.show = t < 1;
     });
 
     scene.preUpdate.addEventListener((s, time) => {
@@ -602,6 +732,7 @@
       viewer.imageryLayers.removeAll();
       viewer.imageryLayers.add(satLayer(on));
       addNightLayers(on);
+      addHiLayers(on);
       viewer.terrainProvider = terrain(on);
     };
     // 布局变了（地图全屏 / 终端最大化）：保持当前看的位置和远近，重新对准中心

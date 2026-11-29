@@ -68,7 +68,7 @@ const server = http.createServer((req, res) => {
   if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
   if (VENDOR[p]) { serveFile(res, path.join(P.APP, VENDOR[p])); return; }
   // 地图瓦片：离线底图 → 缓存 → 联网下载
-  const tm = /^\/tiles\/(sat|dem|night)\/(\d+)\/(\d+)\/(\d+)\.(jpg|png)$/.exec(p);
+  const tm = /^\/tiles\/(sat|hi|dem|night)\/(\d+)\/(\d+)\/(\d+)\.(jpg|png)$/.exec(p);
   if (tm) {
     tiles.getTile(tm[1], +tm[2], +tm[3], +tm[4], mapsOnline).then(t => {
       if (!t) { res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return; }
