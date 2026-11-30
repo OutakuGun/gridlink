@@ -326,6 +326,45 @@ function stopCollector(s) {
 }
 
 /* ---------------- 会话 ---------------- */
+// 页面断开后会话不马上关：切换到别的网页时浏览器会冻结 / 休眠后台标签页，页面和后台的连接就断了，
+// 以前这时会立刻关掉这个页面上所有的 SSH。现在已连上的会话转到后台保留（设置里可调，默认 30 分钟），
+// 其间的终端输出存起来；页面重新连上后接回原来的标签并补上漏掉的输出，超时还没回来才真正断开。
+// 补输出按“页面实际收到了多少字”来算：连接断开前的一瞬间发出去的输出也可能没送到（发进了已经断掉的连接），
+// 页面接回时报上自己收到的字数，这里从最近的输出里补上差的那一段（页面刷新过就是 0，补最近一整段）。
+const byKey = new Map();     // 会话钥匙 → 会话（所有还活着的会话）
+const ended = new Map();     // 会话钥匙 → 结束原因（页面回来时告诉它为什么没了）
+const TAIL_MAX = 2 * 1024 * 1024; // 每个会话保留最近 2M 字的输出
+const keepMs = () => { try { return Math.max(0, config.load().session.keepMinutes) * 60000; } catch { return 30 * 60000; } };
+const fmtKeep = ms => (ms >= 3600000 ? `${+(ms / 3600000).toFixed(1)} 小时` : `${Math.round(ms / 60000)} 分钟`);
+function emit(s, msg) {
+  if (msg.t === 'out') {
+    s.outTotal += msg.d.length;
+    s.tail += msg.d;
+    if (s.tail.length > TAIL_MAX * 1.25) s.tail = s.tail.slice(-TAIL_MAX);
+  }
+  if (s.ws) send(s.ws, msg);
+}
+function detach(s, keep) {
+  if (s.ws) s.ws.sessions.delete(s.sid);
+  s.ws = null; s.detachedAt = Date.now();
+  clearTimeout(s.detachTimer);
+  s.detachTimer = setTimeout(() => closeSession(s, `页面断开超过 ${fmtKeep(keep)}，已自动断开`), keep);
+}
+// recv：页面这个标签已经收到的输出字数
+function attach(ws, s, sid, recv, cols, rows) {
+  if (s.ws && s.ws !== ws) s.ws.sessions.delete(s.sid); // 同一个页面换了新连接（旧连接还没被发现断开）
+  clearTimeout(s.detachTimer);
+  s.ws = ws; s.sid = sid; s.detachedAt = 0;
+  ws.sessions.set(sid, s);
+  send(ws, { t: 'state', sid, state: 'connected', infos: s.infos, chain: s.chain, key: s.key, t0: s.t0, resumed: true });
+  const need = Math.max(0, s.outTotal - Math.max(0, Number(recv) || 0));
+  const back = need ? s.tail.slice(-Math.min(need, s.tail.length)) : '';
+  if (back) send(ws, { t: 'out', sid, d: back });
+  if (cols && rows) {
+    s.cols = clampInt(cols, 20, 500, s.cols); s.rows = clampInt(rows, 5, 200, s.rows);
+    try { s.stream.setWindow(s.rows, s.cols, 0, 0); } catch { /* */ }
+  }
+}
 function ask(ws, sid, kind, data) {
   return new Promise(resolve => {
     const qid = ++askSeq;
@@ -341,12 +380,12 @@ async function openSession(ws, m) {
   try { c = config.load(); inv = config.inventory(c); } catch (e) { send(ws, { t: 'state', sid, state: 'error', msg: e.message }); return; }
   const target = inv.find(h => h.name === m.name);
   if (!target) { send(ws, { t: 'state', sid, state: 'error', msg: `找不到服务器 ${m.name}，配置可能刚被修改` }); return; }
-  const s = { sid, name: target.name, cols: clampInt(m.cols, 20, 500, 80), rows: clampInt(m.rows, 5, 200, 24), rx: 0, tx: 0, closed: false, client: null, jumps: [], stream: null, t0: Date.now() };
+  const s = { sid, ws, key: crypto.randomBytes(12).toString('hex'), name: target.name, cols: clampInt(m.cols, 20, 500, 80), rows: clampInt(m.rows, 5, 200, 24), rx: 0, tx: 0, closed: false, client: null, jumps: [], stream: null, t0: Date.now(), tail: '', outTotal: 0 };
   ws.sessions.set(sid, s);
   send(ws, { t: 'state', sid, state: 'connecting' });
   const ui = {
     ask: (kind, data) => ask(ws, sid, kind, data),
-    note: (text, ok) => { if (!s.closed) send(ws, { t: 'out', sid, d: `\x1b[${ok ? '32' : '90'}m${text}\x1b[0m\r\n` }); },
+    note: (text, ok) => { if (!s.closed) emit(s, { t: 'out', sid: s.sid, d: `\x1b[${ok ? '32' : '90'}m${text}\x1b[0m\r\n` }); },
     audit,
     savePassword: async (h, pw) => {
       try {
@@ -374,26 +413,28 @@ async function openSession(ws, m) {
   if (s.closed) { for (const x of [r.client, ...r.jumps]) { try { x.end(); } catch { /* */ } } return; }
   s.client = r.client;
   s.jumps = r.jumps;
-  r.client.on('close', () => closeSession(ws, s, '连接已断开'));
-  r.client.on('error', e => send(ws, { t: 'out', sid, d: `\r\n\x1b[31m${friendly(e)}\x1b[0m\r\n` }));
-  for (const j of r.jumps) j.on('close', () => closeSession(ws, s, '跳板机连接已断开'));
+  r.client.on('close', () => closeSession(s, '连接已断开'));
+  r.client.on('error', e => emit(s, { t: 'out', sid: s.sid, d: `\r\n\x1b[31m${friendly(e)}\x1b[0m\r\n` }));
+  for (const j of r.jumps) j.on('close', () => closeSession(s, '跳板机连接已断开'));
   r.client.shell({ term: 'xterm-256color', cols: s.cols, rows: s.rows }, (err, stream) => {
     if (err) {
       const msg = '服务器不允许打开终端：' + err.message;
-      send(ws, { t: 'out', sid, d: `\x1b[31m✕ ${msg}\x1b[0m\r\n` });
+      emit(s, { t: 'out', sid: s.sid, d: `\x1b[31m✕ ${msg}\x1b[0m\r\n` });
       audit('fail', `${target.name}：${msg}`);
-      closeSession(ws, s, msg);
+      closeSession(s, msg);
       return;
     }
     if (s.closed) { stream.close(); return; }
     s.stream = stream;
     const dec = new StringDecoder('utf8'), dec2 = new StringDecoder('utf8');
-    stream.on('data', d => { s.rx += d.length; send(ws, { t: 'out', sid, d: dec.write(d) }); });
-    stream.stderr.on('data', d => { s.rx += d.length; send(ws, { t: 'out', sid, d: dec2.write(d) }); });
-    stream.on('close', () => closeSession(ws, s, '会话已结束'));
+    stream.on('data', d => { s.rx += d.length; emit(s, { t: 'out', sid: s.sid, d: dec.write(d) }); });
+    stream.stderr.on('data', d => { s.rx += d.length; emit(s, { t: 'out', sid: s.sid, d: dec2.write(d) }); });
+    stream.on('close', () => closeSession(s, '会话已结束'));
     const chain = r.hops.map(h => h.name);
     const last = r.infos[r.infos.length - 1];
-    send(ws, { t: 'state', sid, state: 'connected', infos: r.infos, chain });
+    s.infos = r.infos; s.chain = chain;
+    byKey.set(s.key, s);
+    emit(s, { t: 'state', sid: s.sid, state: 'connected', infos: r.infos, chain, key: s.key, t0: s.t0 });
     audit('conn', `连接 ${target.name}（${target.user}@${target.host}:${target.port}${chain.length > 1 ? '，经 ' + chain.slice(0, -1).join(' → ') : ''}）· ${last.auth || '无需认证'}`);
     const st = status.get(target.name);
     if (!st || st.st !== 'ok') setStatus(target.name, { st: 'ok', rtt: st && st.rtt });
@@ -402,15 +443,17 @@ async function openSession(ws, m) {
   });
 }
 
-function closeSession(ws, s, reason, silent) {
+function closeSession(s, reason, silent) {
   if (s.closed) return;
   s.closed = true;
-  ws.sessions.delete(s.sid);
+  if (s.ws) s.ws.sessions.delete(s.sid);
+  clearTimeout(s.detachTimer);
+  if (byKey.delete(s.key)) { ended.set(s.key, reason); if (ended.size > 300) ended.delete(ended.keys().next().value); }
   stopCollector(s);
   upload.closeSftp(s);
   try { if (s.stream) s.stream.close(); } catch { /* */ }
   for (const x of [s.client, ...s.jumps]) { try { if (x) x.end(); } catch { /* */ } }
-  if (!silent) send(ws, { t: 'state', sid: s.sid, state: 'closed', msg: reason });
+  if (!silent && s.ws) send(s.ws, { t: 'state', sid: s.sid, state: 'closed', msg: reason });
   if (s.client) audit('conn', `断开 ${s.name} · ${reason} · 时长 ${dur(Date.now() - s.t0)}`);
 }
 
@@ -426,7 +469,15 @@ async function handle(ws, m) {
       s.cols = clampInt(m.cols, 20, 500, s.cols); s.rows = clampInt(m.rows, 5, 200, s.rows);
       if (s.stream) { try { s.stream.setWindow(s.rows, s.cols, 0, 0); } catch { /* */ } }
       return;
-    case 'close': if (s) closeSession(ws, s, '已关闭', true); return;
+    case 'close': if (s) closeSession(s, '已关闭', true); return;
+    case 'attach': // 页面重新连上：接回还在后台保留的会话。recv：这个标签已经收到的输出字数（新开的标签是 0）
+      for (const it of Array.isArray(m.list) ? m.list.slice(0, 50) : []) {
+        const sid = String(it.sid || ''), o = byKey.get(String(it.key || ''));
+        if (!sid) continue;
+        if (!o || o.closed) { send(ws, { t: 'state', sid, state: 'closed', msg: ended.get(String(it.key)) || '后台会话已经结束（可能后台服务重启过）' }); continue; }
+        attach(ws, o, sid, it.recv, it.cols, it.rows);
+      }
+      return;
     case 'answer': { const r = ws.asks.get(m.qid); if (r) r(m.value); return; }
     case 'probe': probeAll(m.name || null); return;
     case 'reload': send(ws, hostsMessage()); refreshGeo(); return;
@@ -512,6 +563,8 @@ wss.on('connection', ws => {
   send(ws, { t: 'hello', upToken: ws.upToken });
   send(ws, hostsMessage());
   send(ws, { t: 'auditHistory', list: audit.recent() });
+  // 还在后台保留、没有页面的会话：页面刷新 / 重新打开后可以接回来
+  send(ws, { t: 'detached', list: [...byKey.values()].filter(s => !s.ws && !s.closed).map(s => ({ key: s.key, name: s.name, since: s.detachedAt })) });
   const traffic = setInterval(() => {
     const list = [];
     for (const s of ws.sessions.values()) { list.push({ sid: s.sid, name: s.name, rx: s.rx, tx: s.tx }); s.rx = 0; s.tx = 0; }
@@ -526,7 +579,13 @@ wss.on('connection', ws => {
     clearInterval(traffic);
     clients.delete(ws);
     upTokens.delete(ws.upToken);
-    for (const s of [...ws.sessions.values()]) closeSession(ws, s, '页面已关闭', true);
+    // 已连上的会话转到后台保留；还在连接中的直接取消
+    const keep = keepMs();
+    const kept = [];
+    for (const s of [...ws.sessions.values()]) {
+      if (keep > 0 && s.stream && !s.closed) { detach(s, keep); kept.push(s.name); } else closeSession(s, '页面已关闭', true);
+    }
+    if (kept.length) audit('conn', `页面断开，${kept.join('、')} 的会话在后台保留 ${fmtKeep(keep)}，页面回来时自动接上`);
     for (const r of [...ws.asks.values()]) r(null);
   });
 });
@@ -536,7 +595,8 @@ function shutdown(reason) {
   if (stopping) return;
   stopping = true;
   audit('conn', `GRIDLINK 退出（${reason}）`);
-  for (const ws of clients) { for (const s of [...ws.sessions.values()]) closeSession(ws, s, '程序退出'); try { ws.close(1001, 'bye'); } catch { /* */ } }
+  for (const s of [...byKey.values()]) if (!s.ws) closeSession(s, '程序退出');
+  for (const ws of clients) { for (const s of [...ws.sessions.values()]) closeSession(s, '程序退出'); try { ws.close(1001, 'bye'); } catch { /* */ } }
   server.close();
   setTimeout(() => process.exit(0), 400);
 }

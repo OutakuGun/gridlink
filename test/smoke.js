@@ -235,6 +235,65 @@ function get(p, headers = {}) {
     const dl = await waitFor(m => m.t === 'saved', 3000, 'delete');
     ok('删除服务器', dl.ok && !JSON.parse(fs.readFileSync(path.join(tmp, 'config.json'), 'utf8')).hosts.some(h => h.name === 'new-one'));
 
+    // ---- 页面断开后会话在后台保留，重新连上后接回 ----
+    const page = () => new Promise(resolve => {
+      const w = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { Origin: `http://127.0.0.1:${PORT}` } });
+      const box = [], ws_ = [];
+      const recv = {}, text = {};
+      w.on('message', raw => { const m = JSON.parse(raw); if (m.t === 'out') { recv[m.sid] = (recv[m.sid] || 0) + m.d.length; text[m.sid] = (text[m.sid] || '') + m.d; } box.push(m); for (const x of [...ws_]) if (x.pred(m)) { ws_.splice(ws_.indexOf(x), 1); x.resolve(m); } });
+      const wait = (pred, ms = 8000, label = '') => {
+        const hit = box.find(pred); if (hit) { box.splice(box.indexOf(hit), 1); return Promise.resolve(hit); }
+        return new Promise((res, rej) => { const x = { pred, resolve: m => { box.splice(box.indexOf(m), 1); clearTimeout(t); res(m); } }; const t = setTimeout(() => { ws_.splice(ws_.indexOf(x), 1); rej(new Error('超时：' + label)); }, ms); ws_.push(x); });
+      };
+      const send = m => w.send(JSON.stringify(m));
+      // 打开会话直到连上（前面的测试改过演示服务器的指纹，会问是否信任新指纹：回答信任）
+      const connect = async (sid, name) => {
+        send({ t: 'open', sid, name, cols: 80, rows: 24 });
+        for (;;) {
+          const m = await wait(x => (x.t === 'state' && x.sid === sid && x.state !== 'connecting') || (x.t === 'ask' && x.sid === sid), 10000, 'connect ' + sid);
+          if (m.t === 'state') return m;
+          send({ t: 'answer', qid: m.qid, value: m.kind === 'password' ? { value: 'demo' } : true });
+        }
+      };
+      w.on('open', () => resolve({ w, wait, send, connect, recv, text }));
+    });
+    const p1 = await page();
+    const kc = await p1.connect('k', 'saved-pw');
+    ok('会话带钥匙（用于接回）', kc.state === 'connected' && /^[0-9a-f]{24}$/.test(kc.key || ''));
+    p1.w.terminate(); // 模拟切换网页后浏览器冻结标签页，连接断开（欢迎信息和提示符多半在断开之后才到）
+    await sleep(600);
+    const p2 = await page();
+    const det = await p2.wait(m => m.t === 'detached', 3000, 'detached list');
+    ok('页面断开后会话在后台保留', det.list.some(d => d.key === kc.key && d.name === 'saved-pw'));
+    p2.send({ t: 'attach', list: [{ key: kc.key, sid: 'k2', recv: p1.recv.k || 0, cols: 90, rows: 30 }, { key: 'nope', sid: 'k3' }] });
+    const back = await p2.wait(m => m.t === 'state' && m.sid === 'k2', 3000, 'resume');
+    ok('重新连上后接回原来的会话', back.state === 'connected' && back.resumed === true && back.key === kc.key && back.t0 === kc.t0);
+    const missed = await p2.wait(m => m.t === 'out' && m.sid === 'k2', 1500, 'missed output').catch(() => ({ d: '' }));
+    // 断开前收到的 + 接回时补的：欢迎信息正好一次、结尾是提示符（不缺也不重复，和断开的时机无关）
+    const whole = ((p1.text.k || '') + missed.d).replace(/\x1b\[[0-9;]*m/g, '');
+    ok('补上页面断开期间漏掉的输出（不缺不重）', whole.split('Welcome to GRIDLINK demo').length === 2 && /\$ $/.test(whole), `断开前收到 ${p1.recv.k || 0} 字，补了 ${missed.d.length} 字`);
+    const gone = await p2.wait(m => m.t === 'state' && m.sid === 'k3', 3000, 'unknown key');
+    ok('不存在的会话告知已结束', gone.state === 'closed' && !!gone.msg);
+    p2.send({ t: 'in', sid: 'k2', d: 'whoami\r' });
+    let kOut = '';
+    await p2.wait(m => { if (m.t === 'out' && m.sid === 'k2') kOut += m.d; return /whoami[\s\S]*demo/.test(kOut.replace(/\x1b\[[0-9;]*m/g, '')); }, 5000, 'resumed io').catch(() => {});
+    ok('接回后可以继续输入', /whoami[\s\S]*demo/.test(kOut.replace(/\x1b\[[0-9;]*m/g, '')));
+    p2.send({ t: 'close', sid: 'k2' });
+    await sleep(200);
+    p2.w.close();
+    // 设置成“立即断开”：页面一断开就关掉会话（和以前一样）
+    const cfgK = JSON.parse(fs.readFileSync(path.join(tmp, 'config.json'), 'utf8'));
+    fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify({ ...cfgK, session: { keepMinutes: 0 } }));
+    const p3 = await page();
+    const zc = await p3.connect('z', 'saved-pw');
+    p3.w.terminate();
+    await sleep(600);
+    const p4 = await page();
+    const det0 = await p4.wait(m => m.t === 'detached', 3000, 'detached list 0');
+    ok('保留时间设为 0 时页面断开立即关闭', zc.state === 'connected' && !det0.list.some(d => d.key === zc.key));
+    p4.w.close();
+    fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify({ ...cfgK }));
+
     // ---- 关闭会话 ----
     sendj({ t: 'close', sid: 'a' });
     await sleep(400);

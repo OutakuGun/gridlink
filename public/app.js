@@ -35,12 +35,23 @@
   /* ================= WebSocket ================= */
   function connectWs() {
     ws = new WebSocket(`ws://${location.host}/ws`);
-    ws.onopen = () => { S.connected = true; $('offline').hidden = true; };
+    ws.onopen = () => {
+      S.connected = true; $('offline').hidden = true;
+      // 接回后台保留着的会话（切换网页时页面被浏览器冻结，连接断过）
+      const list = S.sessions.filter(s => s.detached && s.key).map(s => ({ key: s.key, sid: s.sid, recv: s.recv || 0, cols: s.term.cols, rows: s.term.rows }));
+      if (list.length) wsSend({ t: 'attach', list });
+    };
     ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } onMsg(m); };
     ws.onclose = () => {
       S.connected = false;
       $('offline').hidden = false;
-      for (const s of S.sessions) if (s.state === 'connected' || s.state === 'connecting') setState(s, 'closed', '与后台服务的连接断开了');
+      for (const s of S.sessions) {
+        if (s.state === 'connected' && s.key) { // 会话还在后台，等重新连上后接回
+          s.detached = true; s.state = 'connecting';
+          s.term.write('\r\n\x1b[90m⋯ 页面和后台的连接断开了，SSH 会话在后台保留着，正在重新接上…\x1b[0m\r\n');
+        } else if (s.state === 'connected' || s.state === 'connecting') setState(s, 'closed', '与后台服务的连接断开了');
+      }
+      renderTabs(); renderHosts(); updateKpis(); updateGlobe();
       while (S.asks.length) S.asks.shift();
       closeDlg();
       setTimeout(connectWs, 2000);
@@ -63,8 +74,19 @@
       }
       case 'status': S.status[m.name] = m.s; S.lastProbe = new Date(); renderHosts(); renderIntel(); updateGlobe(); updateKpis(); break;
       case 'probing': S.probing = m.on; $('probeBtn').textContent = m.on ? '检测中…' : '检测连通性'; $('probeBtn').disabled = m.on; break;
-      case 'out': { const s = bySid(m.sid); if (s) { s.term.write(m.d); if (s !== S.active && !s.unread) { s.unread = true; renderTabs(); } } break; }
+      case 'out': { const s = bySid(m.sid); if (s) { s.term.write(m.d); s.recv = (s.recv || 0) + m.d.length; if (s !== S.active && !s.unread) { s.unread = true; renderTabs(); } } break; }
       case 'state': { const s = bySid(m.sid); if (s) setState(s, m.state, m.msg, m); break; }
+      case 'detached': { // 后台保留着、没有页面的会话：这个页面不认识的（刷新过 / 重新打开）新开标签接回来
+        const mine = new Set(S.sessions.map(s => s.key).filter(Boolean));
+        const list = (m.list || []).filter(d => !mine.has(d.key)).map(d => {
+          const s = makeTab(d.name, false);
+          s.key = d.key; s.detached = true;
+          s.term.write(`\x1b[36m▶ GRIDLINK · ${d.name}\x1b[0m\x1b[90m（接回后台保留的会话）\x1b[0m\r\n`);
+          return { key: d.key, sid: s.sid, recv: 0, cols: s.term.cols, rows: s.term.rows };
+        });
+        if (list.length) { wsSend({ t: 'attach', list }); toast(`已接回 ${list.length} 个在后台保留的会话`); renderHosts(); updateGlobe(); updateKpis(); }
+        break;
+      }
       case 'ask': S.asks.push(m); if (S.asks.length === 1) showAsk(); break;
       case 'askCancel': { const i = S.asks.findIndex(a => a.qid === m.qid); if (i === 0) { S.asks.shift(); closeDlg(); showAsk(); } else if (i > 0) S.asks.splice(i, 1); break; }
       case 'metrics': onMetrics(m); break;
@@ -317,6 +339,15 @@
   function openSession(name) {
     const h = S.byName[name]; if (!h) return;
     if (!S.connected) { toast('后台服务未连接', true); return; }
+    const s = makeTab(name, true);
+    s.term.write(`\x1b[36m▶ GRIDLINK · ${h.name}\x1b[0m\r\n`);
+    wsSend({ t: 'open', sid: s.sid, name, cols: s.term.cols, rows: s.term.rows });
+    renderHosts(); updateGlobe(); updateKpis();
+    fx.mood('think', 20000);
+    astroSay(`正在连接 ${name}…`, 'think', 20000);
+  }
+  // 新建一个终端标签（show：切到这个标签）
+  function makeTab(name, show) {
     const sid = 's' + (++sidSeq) + '-' + Date.now().toString(36);
     // 新终端必须在可见的容器里初始化，否则量不到字符尺寸，行列数会停在默认的 80×24
     for (const x of S.sessions) x.pane.hidden = true;
@@ -341,18 +372,14 @@
       if (sel) { copyText(sel, '已复制'); term.clearSelection(); } else pasteInto(s);
     });
     S.sessions.push(s);
-    activate(s);
-    term.write(`\x1b[36m▶ GRIDLINK · ${h.name}\x1b[0m\r\n`);
-    wsSend({ t: 'open', sid, name, cols: term.cols, rows: term.rows });
-    renderHosts(); updateGlobe(); updateKpis();
-    fx.mood('think', 20000);
-    astroSay(`正在连接 ${name}…`, 'think', 20000);
+    if (show || !S.active) activate(s); else { pane.hidden = true; S.active.pane.hidden = false; renderTabs(); } // 后台新开的标签：先在可见状态下量好尺寸，再藏起来
+    return s;
   }
   function reconnect(s) {
     if (!S.byName[s.name]) { toast(`配置里已经没有 ${s.name} 了`, true); return; }
     if (!S.connected) { toast('后台服务未连接', true); return; }
     s.sid = 's' + (++sidSeq) + '-' + Date.now().toString(36);
-    s.state = 'connecting'; s.t0 = Date.now(); s.info = null;
+    s.state = 'connecting'; s.t0 = Date.now(); s.info = null; s.key = null; s.detached = false; s.recv = 0;
     s.term.write('\r\n\x1b[36m▶ 重新连接…\x1b[0m\r\n');
     wsSend({ t: 'open', sid: s.sid, name: s.name, cols: s.term.cols, rows: s.term.rows });
     renderTabs(); renderHosts(); updateGlobe();
@@ -378,10 +405,14 @@
   function setState(s, state, msg, m) {
     const prev = s.state;
     s.state = state;
+    const resumed = !!(m && m.resumed);
     if (state === 'connected') {
-      s.info = m.infos; s.chain = m.chain; s.t0 = Date.now();
-      if (s === S.active) { glitch(); s.term.focus(); }
+      s.info = m.infos; s.chain = m.chain; s.key = m.key || s.key; s.detached = false;
+      s.t0 = resumed && m.t0 ? m.t0 : Date.now();
+      if (resumed) s.term.write('\x1b[90m✓ 已接回\x1b[0m\r\n');
+      if (s === S.active) { if (!resumed) glitch(); s.term.focus(); }
     } else if (state === 'closed' || state === 'error') {
+      s.detached = false;
       if (prev !== 'closed' && prev !== 'error') s.term.write(`\r\n\x1b[33m■ ${msg || '连接已断开'} · 按 Enter 重新连接，或双击标签\x1b[0m\r\n`);
       // 取消这个会话还在等待的询问
       if (S.asks.length && S.asks[0].sid === s.sid) { S.asks.shift(); closeDlg(); showAsk(); }
@@ -389,7 +420,7 @@
     }
     renderTabs(); renderHosts(); updateKpis(); updateGlobe(); updateBcBar();
     if (s.name === S.selected) renderIntel();
-    if (state === 'connected') celebrate(s);
+    if (state === 'connected' && !resumed) celebrate(s);
     else if (state === 'error') { fx.mood('sad', 2600); astroSay(msg ? `呜…${msg}` : '连接失败了…', 'sad', 5200); }
     else if (state === 'closed' && prev === 'connecting') fx.mood('idle', 0);
   }
@@ -897,7 +928,7 @@
   }
   hydrateIcons(document);
   function resetEye(id) { const inp = $(id), b = document.querySelector(`[data-eye="${id}"]`); inp.type = 'password'; if (b) { b.innerHTML = ICON.eye; b.setAttribute('aria-label', '显示密码'); } }
-  const SEG_INPUT = { f_authSeg: 'f_auth', s_probeSeg: 's_probeInterval', s_fxSeg: 's_fx' };
+  const SEG_INPUT = { f_authSeg: 'f_auth', s_probeSeg: 's_probeInterval', s_fxSeg: 's_fx', s_keepSeg: 's_keep' };
   function setSeg(id, v) {
     const seg = $(id); let hit = null;
     seg.querySelectorAll('button').forEach(b => { const on = b.dataset.v === String(v); if (on) hit = b; b.setAttribute('aria-checked', String(on)); });
@@ -1140,6 +1171,7 @@
     $('s_probeOnStart').checked = !!st.probe.onStart;
     setSeg('s_probeSeg', String(st.probe.intervalSec || 0));
     $('s_metrics').checked = !!st.metrics.enabled; $('s_metricsInterval').value = st.metrics.intervalSec;
+    setSeg('s_keepSeg', String(st.session ? st.session.keepMinutes : 30));
     $('s_importSsh').checked = !!st.importSshConfig;
     $('s_mapsOnline').checked = !st.maps || st.maps.online !== false;
     $('s_geoEnabled').checked = !st.geo || st.geo.enabled !== false;
@@ -1160,7 +1192,7 @@
     e.preventDefault();
     wsSend({ t: 'saveSettings', settings: {
       meName: $('s_meName').value.trim(), meCity: $('s_meCity').value.trim(), probeOnStart: $('s_probeOnStart').checked,
-      probeIntervalSec: $('s_probeInterval').value, metricsEnabled: $('s_metrics').checked, metricsIntervalSec: $('s_metricsInterval').value,
+      probeIntervalSec: $('s_probeInterval').value, metricsEnabled: $('s_metrics').checked, metricsIntervalSec: $('s_metricsInterval').value, keepMinutes: $('s_keep').value,
       importSshConfig: $('s_importSsh').checked, mapsOnline: $('s_mapsOnline').checked, geoEnabled: $('s_geoEnabled').checked, meAuto: $('s_meAuto').checked,defaultUser: $('s_defUser').value.trim(), defaultPort: $('s_defPort').value,
     } });
   });

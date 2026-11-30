@@ -273,6 +273,23 @@
       </section>
 
       <section class="fs">
+        <h4 class="fs-h">会话保持 <span>SESSION</span></h4>
+        <div class="field">
+          <span class="fl">页面断开后，SSH 会话在后台保留</span>
+          <div class="seg" id="s_keepSeg" role="radiogroup" aria-label="页面断开后保留会话">
+            <button type="button" role="radio" data-v="0">立即断开</button>
+            <button type="button" role="radio" data-v="10">10 分钟</button>
+            <button type="button" role="radio" data-v="30">30 分钟</button>
+            <button type="button" role="radio" data-v="120">2 小时</button>
+            <button type="button" role="radio" data-v="480">8 小时</button>
+            <button type="button" role="radio" data-v="1440">24 小时</button>
+          </div>
+          <input type="hidden" id="s_keep" value="30">
+          <p class="hint">切换到别的网页时，浏览器会冻结后台的标签页，页面和后台的连接会断开。在保留时间内回来，会话自动接上、补上漏掉的输出；刷新或重新打开页面也能接回。</p>
+        </div>
+      </section>
+
+      <section class="fs">
         <h4 class="fs-h">实时指标 <span>METRICS</span></h4>
         <label class="opt-row" for="s_metrics">
           <span class="opt-ico" data-icon="chart"></span>
