@@ -80,7 +80,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   // 地图瓦片：离线底图 → 缓存 → 联网下载
-  const tm = /^\/tiles\/(sat|hi|dem|night)\/(\d+)\/(\d+)\/(\d+)\.(jpg|png)$/.exec(p);
+  const tm = /^\/tiles\/(sat|hi|dem|gsi|night)\/(\d+)\/(\d+)\/(\d+)\.(jpg|png)$/.exec(p);
   if (tm) {
     tiles.getTile(tm[1], +tm[2], +tm[3], +tm[4], mapsOnline).then(t => {
       if (!t) { res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return; }

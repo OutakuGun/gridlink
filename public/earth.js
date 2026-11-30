@@ -237,16 +237,35 @@
     const dctx = dcv.getContext('2d', { willReadFrequently: true });
     // 解码一块高程瓦片（Terrarium 编码）→ 256×256 高度（米），最近用过的留在内存里
     const demCache = new Map();
+    const pixelsOf = url => fetch(url).then(r => (r.ok ? r.blob() : null)).then(b => b && createImageBitmap(b)).then(bmp => {
+      if (!bmp) return null;
+      dctx.drawImage(bmp, 0, 0, 256, 256); if (bmp.close) bmp.close();
+      return dctx.getImageData(0, 0, 256, 256).data;
+    }).catch(() => null);
+    // 瓦片中心在不在日本（大致范围）：在的话用国土地理院的裸地高程
+    const inJapan = (level, x, y) => {
+      const n = 2 ** level, lon = (x + 0.5) / n * 360 - 180, lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + 0.5) / n))) * 180 / Math.PI;
+      return lon > 122.9 && lon < 154 && lat > 20.4 && lat < 45.6;
+    };
+    // AWS 的高程（SRTM 等）在城市里把楼房也算成了地面：川崎站一带实际只有 2～4 米高，AWS 里却有一个个几十米的“小山包”，
+    // 平面的航拍图贴在这些斜坡上，房子就扭曲了。日本范围内改用国土地理院的裸地高程（不含楼和树），缺数据的地方用 AWS 补
     function demTile(level, x, y) {
       const key = level + '/' + x + '/' + y;
       if (!demCache.has(key)) {
-        demCache.set(key, fetch(`/tiles/dem/${level}/${x}/${y}.png`).then(r => (r.ok ? r.blob() : null)).then(b => b && createImageBitmap(b)).then(bmp => {
-          if (!bmp) return null;
-          dctx.drawImage(bmp, 0, 0, 256, 256); if (bmp.close) bmp.close();
-          const d = dctx.getImageData(0, 0, 256, 256).data, hs = new Float32Array(256 * 256);
-          for (let i = 0, p = 0; p < hs.length; i += 4, p++) { const h = d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768; hs[p] = h > 0 ? h : 0; }
+        const jp = level >= 9 && inJapan(level, x, y);
+        demCache.set(key, Promise.all([pixelsOf(`/tiles/dem/${level}/${x}/${y}.png`), jp ? pixelsOf(`/tiles/gsi/${level}/${x}/${y}.png`) : null]).then(([d, g]) => {
+          if (!d && !g) return null;
+          const hs = new Float32Array(256 * 256);
+          for (let i = 0, p = 0; p < hs.length; i += 4, p++) {
+            let h = d ? d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768 : 0;
+            if (g) { // 国土地理院：高度 × 100 存成 24 位整数；(128,0,0) 表示没有数据
+              const v = g[i] * 65536 + g[i + 1] * 256 + g[i + 2];
+              if (v !== 8388608) h = (v < 8388608 ? v : v - 16777216) * 0.01;
+            }
+            hs[p] = h > 0 ? h : 0;
+          }
           return hs;
-        }).catch(() => null));
+        }));
         if (demCache.size > 64) demCache.delete(demCache.keys().next().value);
       }
       return demCache.get(key);
@@ -269,7 +288,7 @@
     }
     const terrain = on => (on ? new C.CustomHeightmapTerrainProvider({
       width: W, height: W, tilingScheme: new C.WebMercatorTilingScheme(), callback: loadDem,
-      credit: new C.Credit('地形 AWS Terrain Tiles（Mapzen 开放数据：SRTM、GMTED、ETOPO1 等）'),
+      credit: new C.Credit('地形 AWS Terrain Tiles（Mapzen 开放数据：SRTM、GMTED、ETOPO1 等）；日本：国土地理院 数値標高モデル'),
     }) : new C.EllipsoidTerrainProvider());
 
     const credits = document.createElement('div'); credits.className = 'credits';
