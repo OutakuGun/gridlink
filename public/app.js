@@ -46,10 +46,9 @@
       S.connected = false;
       $('offline').hidden = false;
       for (const s of S.sessions) {
-        if (s.state === 'connected' && s.key) { // 会话还在后台，等重新连上后接回
-          s.detached = true; s.state = 'connecting';
-          s.term.write('\r\n\x1b[90m⋯ 页面和后台的连接断开了，SSH 会话在后台保留着，正在重新接上…\x1b[0m\r\n');
-        } else if (s.state === 'connected' || s.state === 'connecting') setState(s, 'closed', '与后台服务的连接断开了');
+        // 会话还在后台，等重新连上后接回。不往终端里写提示：写了会把光标挪到新的一行，
+        // 而服务器那边不知道，接回后提示符在上面、光标在空行上，看起来像卡住了（状态看标签颜色和顶部的提示条）
+        if (s.state === 'connected' && s.key) { s.detached = true; s.state = 'connecting'; } else if (s.state === 'connected' || s.state === 'connecting') setState(s, 'closed', '与后台服务的连接断开了');
       }
       renderTabs(); renderHosts(); updateKpis(); updateGlobe();
       while (S.asks.length) S.asks.shift();
@@ -409,7 +408,7 @@
     if (state === 'connected') {
       s.info = m.infos; s.chain = m.chain; s.key = m.key || s.key; s.detached = false;
       s.t0 = resumed && m.t0 ? m.t0 : Date.now();
-      if (resumed) s.term.write('\x1b[90m✓ 已接回\x1b[0m\r\n');
+      if (resumed) toast(`已接回 ${s.name}（页面断开期间会话一直在后台保持着）`); // 不写进终端，理由同上
       if (s === S.active) { if (!resumed) glitch(); s.term.focus(); }
     } else if (state === 'closed' || state === 'error') {
       s.detached = false;
