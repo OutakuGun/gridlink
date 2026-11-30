@@ -14,7 +14,7 @@
     const C = window.Cesium;
     const api = { onSelect: null };
     const noop = () => {};
-    const stub = Object.assign(api, { setData: noop, focus: noop, toggleSpin: () => false, spinning: () => false, zoom: noop, home: noop, setOnline: noop, setPlaces: noop, rotateBy: noop, reframe: noop, zoomAt: noop });
+    const stub = Object.assign(api, { setData: noop, focus: noop, toggleSpin: () => false, spinning: () => false, zoom: noop, home: noop, setOnline: noop, setPlaces: noop, rotateBy: noop, reframe: noop, zoomAt: noop, searchLocal: () => [], flyToPlace: noop, clearPlace: noop, viewCenter: () => null });
     if (!C) { container.innerHTML = '<div class="globe-fail">地球引擎没有加载成功（vendor/cesium 缺失）</div>'; return stub; }
     const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
     let online = opts.online !== false;
@@ -436,7 +436,9 @@
         distanceDisplayCondition: new C.DistanceDisplayCondition(0, far), disableDepthTestDistance: 2.5e6,
       });
     }
+    let placesData = null; // 本地地名库，搜索时用
     fetch('/earth/places.json').then(r => r.json()).then(P => {
+      placesData = P;
       const jobs = [];
       // 最大显示级别 zx：拉近到超过这一级就隐藏（数据里有的才用）
       const nearOf = (zx, base) => (zx ? farOf(zx + 1, base) : 0);
@@ -719,6 +721,68 @@
       const c = C.Cartographic.fromCartesian(n.ent.position.getValue(C.JulianDate.now()));
       const height = Math.max(camera.positionCartographic.height, 6e6);
       camera.flyTo({ ...overviewAt(C.Math.toDegrees(c.longitude), C.Math.toDegrees(c.latitude), Math.min(height, 1.4e7)), duration: 1.4 });
+    };
+    /* ---------- 地点搜索 ---------- */
+    // 本地地名库里找（不联网，立刻出结果）：城市、省州、山脉 / 沙漠 / 岛屿、山峰、海域
+    api.searchLocal = function (q, limit = 6) {
+      q = String(q || '').trim().toLowerCase();
+      if (!q || !placesData) return [];
+      const out = [], KINDS = [['c', '城市', 3e4], ['a', '省 / 州', 4e5], ['g', '地理', 6e5], ['p', '山峰', 2.5e4], ['m', '海域', 1.2e6]];
+      for (const [k, label, h] of KINDS) {
+        for (const e of placesData[k] || []) {
+          const n = String(e[0]).toLowerCase();
+          if (!n.includes(q)) continue;
+          // 完全相同的排最前，开头相同的其次；同级里重要的（显示级别小的）在前
+          out.push({ name: e[0], kind: label, lon: e[1], lat: e[2], height: h, rank: (n === q ? 0 : n.startsWith(q) ? 1 : 2) * 100 + (e[3] || 9) });
+        }
+      }
+      return out.sort((a, b) => a.rank - b.rank).slice(0, limit);
+    };
+    // 飞到搜索到的地点，并插一个标记（下一次搜索时换掉）
+    let searchPin = null;
+    const pinCanvas = (() => { // 水滴形的定位针
+      const c = document.createElement('canvas'); c.width = 36; c.height = 48;
+      const g = c.getContext('2d');
+      g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 6;
+      g.beginPath(); g.moveTo(18, 46); g.bezierCurveTo(10, 32, 3, 26, 3, 17); g.arc(18, 17, 15, Math.PI, 0); g.bezierCurveTo(33, 26, 26, 32, 18, 46); g.closePath();
+      const gr = g.createLinearGradient(0, 0, 36, 36); gr.addColorStop(0, '#ffb35c'); gr.addColorStop(1, '#ff4d6a');
+      g.fillStyle = gr; g.fill(); g.shadowBlur = 0; g.lineWidth = 2.5; g.strokeStyle = '#fff'; g.stroke();
+      g.beginPath(); g.arc(18, 17, 5.5, 0, Math.PI * 2); g.fillStyle = '#fff'; g.fill();
+      return c;
+    })();
+    // p = { name, lon, lat, bbox?: { s, n, w, e }, height? }
+    api.flyToPlace = function (p) {
+      touch(); api.orbit && api.orbit(null);
+      if (searchPin) viewer.entities.remove(searchPin);
+      searchPin = viewer.entities.add({
+        position: C.Cartesian3.fromDegrees(p.lon, p.lat),
+        billboard: { image: pinCanvas, verticalOrigin: C.VerticalOrigin.BOTTOM, heightReference: C.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY, scale: 0.9 },
+        label: {
+          text: p.name, font: `800 14px ${FONT}`, fillColor: color('#ffffff'), outlineColor: color('#000000'), outlineWidth: 4, style: C.LabelStyle.FILL_AND_OUTLINE,
+          showBackground: true, backgroundColor: color('#ff4d6a', 0.35), backgroundPadding: new C.Cartesian2(9, 5),
+          verticalOrigin: C.VerticalOrigin.BOTTOM, pixelOffset: new C.Cartesian2(0, -48), heightReference: C.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+      });
+      // 高度：有范围就按范围大小（城市、行政区），否则用给定高度；车站这种很小的地点斜着看过去，1.5 公里高，看得清周围街道
+      let h = p.height || 0;
+      if (p.bbox) {
+        const dLat = Math.abs(p.bbox.n - p.bbox.s), dLon = Math.abs(p.bbox.e - p.bbox.w) * Math.cos(p.lat * Math.PI / 180);
+        h = Math.max(h, Math.max(dLat, dLon) * 111000 * 1.6);
+      }
+      h = Math.min(Math.max(h || 1500, 1500), 8e6);
+      if (h <= 6e4) flyOblique(C.Cartographic.fromDegrees(p.lon, p.lat), h);
+      else camera.flyTo({ ...overviewAt(p.lon, p.lat, h), duration: 2 });
+      scene.requestRender();
+    };
+    api.clearPlace = function () { if (searchPin) { viewer.entities.remove(searchPin); searchPin = null; scene.requestRender(); } };
+    // 画面中心对着的地面（看街景用）：{ lon, lat, heading（相机朝向，度）, height（相机离地高度） }
+    api.viewCenter = function () {
+      const r = scene.canvas.getBoundingClientRect();
+      const ray = camera.getPickRay(new C.Cartesian2(r.width / 2, r.height / 2));
+      const p = (ray && globe.pick(ray, scene)) || camera.pickEllipsoid(new C.Cartesian2(r.width / 2, r.height / 2));
+      if (!p) return null;
+      const c = C.Cartographic.fromCartesian(p);
+      return { lon: C.Math.toDegrees(c.longitude), lat: C.Math.toDegrees(c.latitude), heading: (C.Math.toDegrees(camera.heading) + 360) % 360, height: camera.positionCartographic.height };
     };
     api.home = function () {
       touch();

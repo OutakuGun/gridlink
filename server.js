@@ -17,6 +17,7 @@ const secrets = require('./lib/secrets');
 const geo = require('./lib/geo');
 const tiles = require('./lib/tiles');
 const upload = require('./lib/upload');
+const search = require('./lib/search');
 const crypto = require('crypto');
 
 const VERSION = require('./package.json').version;
@@ -70,6 +71,14 @@ const server = http.createServer((req, res) => {
   if (p === '/upload' && req.method === 'POST') { handleUpload(req, res); return; }
   if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
   if (VENDOR[p]) { serveFile(res, path.join(P.APP, VENDOR[p])); return; }
+  // 地点搜索：/api/geocode?q=…（设置里关掉“地图联网”时不发出去）
+  if (p === '/api/geocode') {
+    const q = new URL(req.url, 'http://x').searchParams.get('q') || '';
+    const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+    if (!mapsOnline) { send(200, { results: [], offline: true }); return; }
+    search.search(q).then(d => send(200, d), e => send(502, { results: [], error: '地点搜索服务暂时连不上（' + e.message + '）' }));
+    return;
+  }
   // 地图瓦片：离线底图 → 缓存 → 联网下载
   const tm = /^\/tiles\/(sat|hi|dem|night)\/(\d+)\/(\d+)\/(\d+)\.(jpg|png)$/.exec(p);
   if (tm) {

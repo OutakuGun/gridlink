@@ -441,6 +441,8 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .po{display:flex;align-items:center;gap:12px;padding:10px 12px;margin:2px 0;border-radius:14px;cursor:pointer;font-size:13.5px;font-weight:800;color:var(--fg-2);transition:background .15s,transform .2s var(--spring)}
 .po .k{flex:none;min-width:44px;padding:2px 8px;border-radius:99px;font-family:var(--f-display);font-size:10px;font-weight:600;text-align:center;background:var(--violet-s);color:var(--violet)}
 .po .k.conn{background:var(--mint-s);color:var(--mint)}
+.po .k.place{background:var(--coral-s);color:#ff8a9c}
+.po .k.geo{background:var(--amber-s);color:var(--amber)}
 .po .l{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .po small{flex:none;max-width:45%;font-family:var(--f-mono);font-size:11px;font-weight:400;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .po.on{color:#fff;background:linear-gradient(90deg,rgba(92,242,255,.14),rgba(127,166,255,.08));transform:translateX(3px)}

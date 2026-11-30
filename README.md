@@ -37,6 +37,8 @@ npm start                 # 浏览器打开 http://127.0.0.1:3200
 |---|---|
 | 复制 / 粘贴 | 选中后右键复制，未选中时右键粘贴；或 Ctrl+Shift+C / Ctrl+Shift+V |
 | 命令面板 | Ctrl+Shift+K（或点顶部搜索框） |
+| 搜索地点 | 在搜索框里输入地名、地址、车站、景点（例如「日本千叶的柏」「柏站」「东京塔」），本地地名立刻列出；选「在线搜索地点」按回车，结果列在面板里，选一个就飞过去并插上标记 |
+| 360° 街景 | 地图工具栏的「街」：在浏览器里打开地图中心这个位置的谷歌街景（附近没有街景时谷歌会显示地图） |
 | 广播输入 | 终端工具栏「广播」：键盘输入同时发到所有已连接会话 |
 | 断开后重连 | 在终端里按 Enter，或双击标签 |
 | 同一台再开一个会话 | 双击已连接的标签 |
@@ -95,6 +97,8 @@ npm run build:win
 |---|---|---|
 | 高清卫星图 | tiles.maps.eox.at（Sentinel-2 cloudless 2023） | 正在看的地图瓦片编号 |
 | 拉近后的高清航拍 | server.arcgisonline.com（Esri World Imagery） | 正在看的地图瓦片编号（只在拉近到约 15 公里以内时） |
+| 地点搜索 | nominatim.openstreetmap.org，没结果时 geocode.arcgis.com（Esri） | 你输入的搜索词（只在按回车在线搜索时） |
+| 360° 街景 | www.google.com/maps（在浏览器里打开） | 地图中心的经纬度（只在点「街」时） |
 | 夜景城市灯光 | gibs.earthdata.nasa.gov（NASA） | 正在看的夜景瓦片编号 |
 | 3D 地形 | s3.amazonaws.com/elevation-tiles-prod | 正在看的地形瓦片编号 |
 | 服务器位置 | ipwho.is（失败时用 ipapi.co） | 服务器的**公网 IP**（内网 IP 不发） |

@@ -805,6 +805,7 @@
   try { globe = window.Globe($('globe'), { online: true }); globe.onSelect = name => select(name); } catch (e) { console.error(e); }
   if (globe && window.Astro && window.Astro.setGlobe) window.Astro.setGlobe(globe); // 小 G 绕着地球飞
   $('zoomIn').onclick = () => globe && globe.zoom(1);
+  $('streetBtn').onclick = () => openStreetView();
   $('zoomOut').onclick = () => globe && globe.zoom(-1);
   $('homeBtn').onclick = () => globe && globe.home();
   $('mapMaxBtn').onclick = toggleMapMax;
@@ -1187,28 +1188,67 @@
       { label: '设置', hint: 'settings', run: openSettings },
       { label: '重新载入配置文件', hint: 'reload', run: () => wsSend({ t: 'reload' }) },
     );
+    list.push({ label: '看地图中心这里的 360° 街景', hint: '街景 street view 谷歌', run: openStreetView });
     if (S.selected) list.push({ label: `编辑 ${S.selected}`, hint: '编辑', run: () => openForm(S.selected) });
     return list;
+  }
+  /* ---------- 地点搜索：本地地名库立刻出结果；按回车在线搜（车站、地址、景点） ---------- */
+  let geoToken = 0;
+  const placeItem = p => ({ kind: 'place', label: p.name, hint: [p.type || p.kind, p.detail].filter(Boolean).join(' · '), run: () => flyToPlace(p) });
+  function flyToPlace(p) {
+    if (!globe || !globe.flyToPlace) return;
+    globe.flyToPlace(p);
+    toast(`已飞到 ${p.name}，点地图工具栏的「街」可以看这里的 360° 街景`);
+  }
+  function geoSearch(q) {
+    const tok = ++geoToken;
+    palItems = [{ kind: 'geo', label: `正在搜索「${q}」…`, hint: '', keep: true, run: () => {} }]; palIdx = 0; renderPal();
+    fetch('/api/geocode?q=' + encodeURIComponent(q)).then(r => r.json()).then(d => {
+      if (tok !== geoToken || $('pal').hidden) return;
+      if (d.offline) palItems = [{ kind: 'geo', label: '设置里关闭了地图联网，只能搜本地地名', hint: '', keep: true, run: () => {} }];
+      else if (d.error) palItems = [{ kind: 'geo', label: d.error, hint: '', keep: true, run: () => {} }];
+      else if (!d.results.length) palItems = [{ kind: 'geo', label: `没找到「${q}」，换个说法试试（加上城市名，或用当地的写法）`, hint: '', keep: true, run: () => {} }];
+      else palItems = d.results.map(placeItem);
+      palIdx = 0; renderPal();
+    }).catch(() => {
+      if (tok !== geoToken) return;
+      palItems = [{ kind: 'geo', label: '地点搜索失败：后台服务没有响应', hint: '', keep: true, run: () => {} }]; palIdx = 0; renderPal();
+    });
+  }
+  // 360° 街景：在浏览器里打开谷歌地图，定位到地图画面中心（附近没有街景时谷歌会显示地图）
+  function openStreetView() {
+    const c = globe && globe.viewCenter && globe.viewCenter();
+    if (!c) { toast('先把地图对准一个地方，再看街景', true); return; }
+    if (c.height > 2e5) { toast('先放大到具体的城市或街道，再看街景', true); return; }
+    const u = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${c.lat.toFixed(6)},${c.lon.toFixed(6)}&heading=${Math.round(c.heading) % 360}`;
+    window.open(u, '_blank', 'noopener');
+    toast('已在浏览器里打开这里的谷歌街景');
   }
   function openPalette() { $('pal').hidden = false; $('palIn').value = ''; filterPal(); $('palIn').focus(); }
   function closePalette() { $('pal').hidden = true; if (S.active) S.active.term.focus(); }
   function filterPal() {
-    const q = $('palIn').value.trim().toLowerCase();
+    geoToken++;
+    const raw = $('palIn').value.trim(), q = raw.toLowerCase();
     palItems = actions().filter(a => !q || `${a.label} ${a.hint} ${a.kind === 'conn' ? '连接 ssh' : '操作'}`.toLowerCase().includes(q));
+    if (raw) {
+      palItems.push({ kind: 'geo', label: `在线搜索地点：${raw}`, hint: '车站、地址、景点', keep: true, run: () => geoSearch(raw) });
+      if (globe && globe.searchLocal) palItems.push(...globe.searchLocal(raw, 5).map(placeItem));
+    }
     palIdx = 0; renderPal();
   }
   function renderPal() {
-    $('palList').innerHTML = palItems.map((a, i) => `<div class="po${i === palIdx ? ' on' : ''}" data-i="${i}"><span class="k ${a.kind === 'conn' ? 'conn' : ''}">${a.kind === 'conn' ? '连接' : '操作'}</span><span class="l">${esc(a.label)}</span><small>${esc(a.hint)}</small></div>`).join('') || '<div class="po empty">没有匹配项</div>';
+    const KL = { conn: '连接', place: '地点', geo: '搜索' };
+    $('palList').innerHTML = palItems.map((a, i) => `<div class="po${i === palIdx ? ' on' : ''}" data-i="${i}"><span class="k ${a.kind || ''}">${KL[a.kind] || '操作'}</span><span class="l">${esc(a.label)}</span><small>${esc(a.hint)}</small></div>`).join('') || '<div class="po empty">没有匹配项</div>';
     const on = $('palList').querySelector('.po.on'); if (on) on.scrollIntoView({ block: 'nearest' });
   }
   $('palIn').addEventListener('input', filterPal);
   $('palIn').addEventListener('keydown', e => {
     if (e.key === 'ArrowDown') { e.preventDefault(); palIdx = Math.min(palItems.length - 1, palIdx + 1); renderPal(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); palIdx = Math.max(0, palIdx - 1); renderPal(); }
-    else if (e.key === 'Enter') { const a = palItems[palIdx]; closePalette(); if (a) a.run(); }
+    else if (e.key === 'Enter') { const a = palItems[palIdx]; if (a && a.keep) { a.run(); return; } closePalette(); if (a) a.run(); }
     else if (e.key === 'Escape') closePalette();
   });
-  $('palList').addEventListener('click', e => { const el = e.target.closest('.po[data-i]'); if (!el) return; const a = palItems[+el.dataset.i]; closePalette(); a.run(); });
+  $('palList').addEventListener('click', e => { const el = e.target.closest('.po[data-i]'); if (!el) return; const a = palItems[+el.dataset.i]; if (a.keep) { a.run(); $('palIn').focus(); return; } closePalette(); a.run(); });
   for (const id of ['pal', 'form', 'settings']) $(id).addEventListener('mousedown', e => { if (e.target === $(id)) { if (id === 'pal') closePalette(); else $(id).hidden = true; } });
   $('openPal').onclick = openPalette;
   document.addEventListener('keydown', e => {

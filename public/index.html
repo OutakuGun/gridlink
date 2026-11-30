@@ -45,13 +45,14 @@
       <button type="button" id="zoomOut" title="缩小">−</button>
       <button type="button" id="homeBtn" title="回到我的位置（看全貌）">⌂</button>
       <button type="button" id="spinBtn" title="暂停 / 继续自转">⟳</button>
+      <button type="button" id="streetBtn" title="360° 街景：在浏览器里打开地图中心这个位置的谷歌街景">街</button>
       <button type="button" id="placesBtn" title="显示 / 隐藏地名">文</button>
       <button type="button" id="mapMaxBtn" title="地图全屏 / 还原">⤢</button>
       <button type="button" id="maxBtn" title="终端最大化">▤</button>
       </div>
       <button class="search" id="openPal" type="button">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
-      <span>搜索服务器、操作…</span><kbd>Ctrl Shift K</kbd>
+      <span>搜索服务器、操作、地点…</span><kbd>Ctrl Shift K</kbd>
       </button>
       <div class="kpis">
       <div class="kpi k-ok"><b id="kOnline">–</b><span>可达</span></div>
@@ -148,7 +149,7 @@
   <div class="sheet pal" role="dialog" aria-label="命令面板">
     <div class="pal-in">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
-      <input id="palIn" placeholder="搜索服务器或操作，例如 aws / 广播 / 设置" autocomplete="off" spellcheck="false">
+      <input id="palIn" placeholder="搜索服务器、操作或地点，例如 aws / 广播 / 柏站 / 东京塔" autocomplete="off" spellcheck="false">
       <kbd>Esc</kbd>
     </div>
     <div id="palList"></div>
