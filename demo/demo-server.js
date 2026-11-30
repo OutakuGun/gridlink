@@ -90,6 +90,7 @@ const srv = new Server({ hostKeys: [fs.readFileSync(KEY_FILE)] }, client => {
       session.on('pty', a => a && a());
       session.on('window-change', a => a && a());
       session.on('env', a => a && a());
+      session.on('sftp', a => require('./fake-sftp').attach(a())); // 上传文件：只写在本机沙盒 demo/sftp-root
       session.on('shell', a => fakeShell(a(), user));
       session.on('exec', (a, r, info) => {
         const stream = a();

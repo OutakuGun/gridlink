@@ -1,6 +1,6 @@
 // GRIDLINK 宣传视频演示脚本（只在 ?promo=1 时加载；用 npm run promo 启动的假服务器）
 // 按空格开始 · Esc 停止 · R 从头再来。全程约 2 分钟，按场景自动操作真实界面：
-//   开场标题 → 全球服务器 → 实时昼夜/城市灯火 → 3D 地形 → 命令面板连接 → 终端全彩/全屏应用 → 核对主机指纹
+//   开场标题 → 全球服务器 → 实时昼夜/城市灯火 → 3D 地形 → 命令面板连接 → 终端全彩/全屏应用 → 核对主机指纹（广播后还有拖文件上传）
 //   → 输入并保存密码 → 跳板机 → 广播发布 → GPU 节点/主机情报 → 故障提示 → 全屏终端看日志 → 全屏地球 → 添加服务器 → 结尾
 (() => {
   'use strict';
@@ -221,6 +221,38 @@
     for (const s of S.sessions.filter(x => x.state === 'connected')) { P.activate(s); await sleep(1050); }
     P.setBroadcast(false);
     await sleep(600);
+
+    // 10.5 拖文件到终端上传（真的经 SFTP 传到演示服务器的沙盒目录 demo/sftp-root）
+    if (P.openUpload && $('dropZone')) {
+      caption('拖文件到终端 · 一键上传', '文件、文件夹都能拖，带进度可取消，经跳板机的服务器也能直接传');
+      const tk = sess('tokyo-web-01');
+      if (tk) {
+        P.activate(tk);
+        const blob = n => { const a = new Uint8Array(n); crypto.getRandomValues(a.subarray(0, Math.min(n, 65536))); return a; };
+        const files = [['release-v4.3.0.tar.gz', 6e6], ['config/nginx.conf', 3200], ['config/app.env', 900], ['assets/logo.png', 8e5]]
+          .map(([rel, n]) => ({ file: new File([blob(n)], rel.split('/').pop()), rel }));
+        await moveTo('#tbody', 60, -30);
+        $('dropTxt').textContent = `松开上传到 ${tk.name}`; $('dropZone').classList.remove('no'); $('dropZone').hidden = false;
+        await sleep(1500);
+        $('dropZone').hidden = true; hideCur();
+        P.openUpload(files, tk);
+        await sleep(1400);
+        if ($('upDirIn')) await typeInput('upDirIn', '~/releases', 95);
+        await sleep(500);
+        await tap('#upGo'); if ($('upGo')) $('upGo').click();
+        // 第一次播放：目录还不存在，对话框提示“会自动创建”；再次播放：文件已经存在，勾选覆盖。两种情况都再点一次“继续上传”
+        const confirmStep = () => !$('dlg').hidden && $('upGo') && $('upGo').textContent === '继续上传';
+        await waitFor(() => confirmStep() || (P.upJob() && P.upJob().s === tk && !P.upJob().done), 8000);
+        if (confirmStep()) {
+          await sleep(1200);
+          if ($('upOver')) { await tap('#upOver'); $('upOver').checked = true; await sleep(400); }
+          await tap('#upGo'); if ($('upGo')) $('upGo').click();
+        }
+        hideCur();
+        await waitFor(() => P.upJob() && P.upJob().done, 20000);
+        await sleep(2600);
+      }
+    }
 
     // 11 GPU 节点 + 主机情报
     caption('主机情报 · 实时指标', 'CPU / 内存 / 网络实时曲线，每次连接都写进审计日志');

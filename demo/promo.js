@@ -280,6 +280,7 @@ function startFake(h) {
         session.on('pty', (a, r, info) => { size.cols = info.cols; size.rows = info.rows; if (a) a(); });
         session.on('window-change', (a, r, info) => { size.cols = info.cols; size.rows = info.rows; if (a) a(); });
         session.on('env', a => a && a());
+        session.on('sftp', a => require('./fake-sftp').attach(a())); // 上传文件：只写在本机沙盒 demo/sftp-root
         session.on('shell', a => fakeShell(a(), h, user, size));
         session.on('exec', (a, r, info) => {
           const stream = a();

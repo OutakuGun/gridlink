@@ -631,3 +631,48 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .btn[aria-pressed="true"]:not(:disabled),.tbar .btn[aria-pressed="true"]:not(:disabled){color:#2b1d00;background:linear-gradient(120deg,#ffe08a,#ffb98a);box-shadow:0 0 18px -4px rgba(255,210,122,.8)}
 .btn.danger-fill:hover:not(:disabled){background:linear-gradient(120deg,#ff4d6a,#ff7a59);color:#1a0010;box-shadow:0 0 22px -4px rgba(255,77,106,.85)}
 .mctl button[aria-pressed]:hover,.mctl #maxBtn[aria-pressed]:hover{color:#00141c}
+
+/* ================= 上传文件到服务器 ================= */
+/* 拖文件到终端上时的提示层 */
+.dropzone{position:absolute;inset:8px;z-index:6;display:grid;place-items:center;border:2px dashed rgba(92,242,255,.7);border-radius:16px;
+  background:radial-gradient(ellipse at center,rgba(92,242,255,.14),rgba(2,6,14,.82) 70%);pointer-events:none;animation:dzIn .18s ease-out}
+.dropzone.no{border-color:rgba(255,77,106,.6);background:rgba(20,2,8,.78)}
+.dz-in{text-align:center;color:#aff0ff;font-weight:800;letter-spacing:.06em;font-size:16px;text-shadow:0 0 14px rgba(92,242,255,.6)}
+.dz-in b{display:block;font-size:46px;line-height:1.1;margin-bottom:6px;animation:dzBob 1.2s ease-in-out infinite}
+.dropzone.no .dz-in{color:#ff9ab3;text-shadow:none}
+@keyframes dzIn{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:none}}
+@keyframes dzBob{50%{transform:translateY(-6px)}}
+/* 上传对话框 */
+.up-sum{font-size:13px;color:var(--fg-2)}
+.up-sum b{color:var(--cyan);font-size:18px;margin-right:2px}
+.up-list{list-style:none;margin:6px 0 0;padding:6px 10px;max-height:168px;overflow:auto;border-radius:12px;background:rgba(3,8,16,.55);font-family:var(--f-mono);font-size:12px}
+.up-list li{display:flex;gap:10px;justify-content:space-between;padding:3px 0;border-bottom:1px solid rgba(92,242,255,.06)}
+.up-list li:last-child{border-bottom:0}
+.up-list li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.up-list li small{flex:none;color:var(--muted)}
+.up-list li.more{color:var(--muted);justify-content:center}
+.up-pick p{margin:0;color:var(--fg-2);font-size:13px}
+.up-pickbar{display:flex;gap:8px;margin:10px 0 2px}
+.up-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:-4px}
+.chip-d{padding:4px 11px;border-radius:99px;border:0;background:rgba(92,242,255,.1);color:#aff0ff;font:600 11.5px/1.4 var(--f-mono);cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip-d:hover{background:rgba(92,242,255,.22)}
+/* 上传进度面板（终端右下角） */
+.xfer{position:absolute;right:10px;bottom:10px;z-index:7;width:min(430px,calc(100% - 20px));padding:10px 12px 8px;border-radius:14px;pointer-events:auto;
+  background:rgba(4,10,20,.93);box-shadow:0 0 0 1px rgba(92,242,255,.22),0 18px 40px -12px rgba(0,0,0,.85);font-size:12px;color:var(--fg-2)}
+.xfer.done{box-shadow:0 0 0 1px rgba(46,230,182,.45),0 0 26px -6px rgba(46,230,182,.5)}
+.xfer.bad{box-shadow:0 0 0 1px rgba(255,77,106,.45),0 18px 40px -12px rgba(0,0,0,.85)}
+.xf-head{display:flex;align-items:center;gap:10px}
+.xf-head b{color:#e6f4ff;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xf-head span{flex:1;font-family:var(--f-mono);font-size:11px;color:var(--muted);text-align:right;white-space:nowrap}
+.xf-head .x{border:0;background:rgba(255,255,255,.06);color:var(--fg-2);border-radius:99px;padding:3px 10px;font-size:11.5px;cursor:pointer}
+.xf-head .x:hover{background:rgba(255,77,106,.25);color:#fff}
+.xf-bar{height:4px;margin:8px 0 6px;border-radius:99px;background:rgba(92,242,255,.1);overflow:hidden}
+.xf-bar i{display:block;height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#5cf2ff,#2ee6b6);box-shadow:0 0 10px rgba(92,242,255,.7);transition:width .2s linear}
+.xfer.bad .xf-bar i{background:linear-gradient(90deg,#ffd27a,#ff4d6a)}
+.xf-list{max-height:132px;overflow:auto;font-family:var(--f-mono);font-size:11.5px}
+.xf-row{display:flex;gap:8px;align-items:center;padding:2px 0}
+.xf-row .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg-2)}
+.xf-row small{flex:none;color:var(--muted)}
+.xf-row em{flex:none;font-style:normal;min-width:44px;text-align:right;color:var(--muted)}
+.xf-row.run em{color:#5cf2ff}.xf-row.ok em{color:#2ee6b6}.xf-row.bad em{color:#ff7a8f;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xf-row.skip{opacity:.5}.xf-row.more{justify-content:center;color:var(--muted)}

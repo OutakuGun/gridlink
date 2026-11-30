@@ -16,6 +16,8 @@ const audit = require('./lib/audit');
 const secrets = require('./lib/secrets');
 const geo = require('./lib/geo');
 const tiles = require('./lib/tiles');
+const upload = require('./lib/upload');
+const crypto = require('crypto');
 
 const VERSION = require('./package.json').version;
 const PORT = parseInt(process.env.PORT, 10) || 3200;
@@ -65,6 +67,7 @@ const server = http.createServer((req, res) => {
     shutdown('从开始菜单退出');
     return;
   }
+  if (p === '/upload' && req.method === 'POST') { handleUpload(req, res); return; }
   if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
   if (VENDOR[p]) { serveFile(res, path.join(P.APP, VENDOR[p])); return; }
   // 地图瓦片：离线底图 → 缓存 → 联网下载
@@ -90,6 +93,41 @@ const server = http.createServer((req, res) => {
   if (!file.startsWith(P.PUBLIC + path.sep)) { res.writeHead(403); res.end(); return; }
   serveFile(res, file);
 });
+
+/* ---------------- 上传文件到服务器 ---------------- */
+// 浏览器 POST /upload?sid=&dir=&rel=&batch=&overwrite=，请求体就是文件内容。
+// 必须带上本页面 WebSocket 连接时拿到的令牌（X-GridLink-Token），而且只能传到这个页面自己打开的会话。
+const upTokens = new Map(); // 令牌 → WebSocket 连接
+function handleUpload(req, res) {
+  const reply = (code, obj) => {
+    if (res.headersSent) return;
+    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(JSON.stringify(obj));
+  };
+  const refuse = (code, msg) => { req.resume(); reply(code, { ok: false, msg }); };
+  // 带了 Origin 就必须是本机页面（有的浏览器同源 POST 不带 Origin）；真正的凭证是令牌：只能从本机页面的 WebSocket 拿到
+  if (req.headers.origin && !ALLOWED_ORIGINS.has(String(req.headers.origin))) return refuse(403, '请求来源不对');
+  const ws = upTokens.get(String(req.headers['x-gridlink-token'] || ''));
+  if (!ws) return refuse(403, '页面已过期，请刷新后再上传');
+  let q;
+  try { q = new URL(req.url, 'http://x').searchParams; } catch { return refuse(400, '参数不对'); }
+  const s = ws.sessions.get(String(q.get('sid') || ''));
+  if (!s || s.closed || !s.stream) return refuse(409, '会话已断开，请重新连接后再上传');
+  const size = parseInt(req.headers['content-length'], 10);
+  const key = String(q.get('batch') || '').slice(0, 40);
+  const b = ws.upBatches.get(key) || { name: s.name, dir: '', n: 0, bytes: 0, fail: 0, replaced: 0 };
+  if (key) ws.upBatches.set(key, b);
+  upload.receive(s, req, { dir: q.get('dir'), rel: q.get('rel'), size, overwrite: q.get('overwrite') === '1' }).then(r => {
+    b.n++; b.bytes += r.bytes; if (r.replaced) b.replaced++; b.dir = b.dir || path.posix.dirname(r.path);
+    s.tx += r.bytes;
+    reply(200, { ok: true, ...r });
+  }, e => {
+    b.fail++;
+    req.resume();
+    reply(e.code === 409 ? 409 : 500, { ok: false, msg: e.message, exists: !!e.exists });
+  });
+}
+const fmtSize = n => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB');
 
 /* ---------------- 状态 ---------------- */
 const clients = new Set();
@@ -360,6 +398,7 @@ function closeSession(ws, s, reason, silent) {
   s.closed = true;
   ws.sessions.delete(s.sid);
   stopCollector(s);
+  upload.closeSftp(s);
   try { if (s.stream) s.stream.close(); } catch { /* */ }
   for (const x of [s.client, ...s.jumps]) { try { if (x) x.end(); } catch { /* */ } }
   if (!silent) send(ws, { t: 'state', sid: s.sid, state: 'closed', msg: reason });
@@ -426,6 +465,20 @@ async function handle(ws, m) {
     case 'broadcast':
       audit('cast', m.on ? `开启广播输入：${(m.names || []).join(', ')}` : '关闭广播输入');
       return;
+    case 'upCheck': // 上传前：解析目标目录、看哪些文件已经存在
+      if (!s || !s.stream) { send(ws, { t: 'upCheck', rid: m.rid, ok: false, msg: '会话已断开，请重新连接后再上传' }); return; }
+      try {
+        const r = await upload.check(s, m.dir, Array.isArray(m.files) ? m.files.map(String) : []);
+        send(ws, { t: 'upCheck', rid: m.rid, ok: true, ...r });
+      } catch (e) { send(ws, { t: 'upCheck', rid: m.rid, ok: false, msg: e.message }); }
+      return;
+    case 'upDone': { // 一批上传结束：按服务器实际收到的内容记审计日志
+      const b = ws.upBatches.get(String(m.batch || ''));
+      if (!b) return;
+      ws.upBatches.delete(String(m.batch));
+      if (b.n || b.fail) audit('file', `上传到 ${b.name}：${b.n} 个文件（${fmtSize(b.bytes)}）→ ${b.dir || '—'}${b.replaced ? `，覆盖 ${b.replaced} 个` : ''}${b.fail ? `，失败 ${b.fail} 个` : ''}${m.cancelled ? '，中途取消' : ''}`);
+      return;
+    }
     case 'quit':
       if (LAUNCHED) shutdown('在页面里退出');
       return;
@@ -444,6 +497,10 @@ wss.on('connection', ws => {
   clients.add(ws);
   ws.sessions = new Map();
   ws.asks = new Map();
+  ws.upBatches = new Map();
+  ws.upToken = crypto.randomBytes(24).toString('hex'); // 上传文件用的令牌，只在这个页面有效
+  upTokens.set(ws.upToken, ws);
+  send(ws, { t: 'hello', upToken: ws.upToken });
   send(ws, hostsMessage());
   send(ws, { t: 'auditHistory', list: audit.recent() });
   const traffic = setInterval(() => {
@@ -459,6 +516,7 @@ wss.on('connection', ws => {
   ws.on('close', () => {
     clearInterval(traffic);
     clients.delete(ws);
+    upTokens.delete(ws.upToken);
     for (const s of [...ws.sessions.values()]) closeSession(ws, s, '页面已关闭', true);
     for (const r of [...ws.asks.values()]) r(null);
   });

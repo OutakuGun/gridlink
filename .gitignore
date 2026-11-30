@@ -16,3 +16,5 @@ tile-cache/
 geo-cache.json
 # 宣传演示自动生成的数据
 demo/promo-data/
+# 演示服务器上传文件的沙盒目录
+demo/sftp-root/

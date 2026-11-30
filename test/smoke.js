@@ -11,6 +11,7 @@ const WebSocket = require('ws');
 const ROOT = path.resolve(__dirname, '..');
 const PORT = 3299, DEMO_PORT = 2298, DEMO_PORT2 = 2297;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gridlink-test-'));
+const sftpRoot = path.join(tmp, 'sftp-root'); // 演示服务器收文件的沙盒（/home/demo → sftp-root/home/demo）
 fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify({
   me: { name: 'test', city: '东京' },
   probe: { onStart: true, intervalSec: 0 },
@@ -43,8 +44,8 @@ function get(p, headers = {}) {
 
 (async () => {
   try {
-    start('demo/demo-server.js', { DEMO_PORT: String(DEMO_PORT) });
-    start('demo/demo-server.js', { DEMO_PORT: String(DEMO_PORT2) });
+    start('demo/demo-server.js', { DEMO_PORT: String(DEMO_PORT), DEMO_SFTP_ROOT: sftpRoot });
+    start('demo/demo-server.js', { DEMO_PORT: String(DEMO_PORT2), DEMO_SFTP_ROOT: sftpRoot });
     start('server.js', { PORT: String(PORT), GRIDLINK_HOME: tmp, GRIDLINK_OFFLINE: '1' }); // 测试不发任何外部请求
     for (let i = 0; i < 50; i++) { const r = await get('/healthz'); if (r.status === 200) break; await sleep(100); }
 
@@ -138,6 +139,55 @@ function get(p, headers = {}) {
     sendj({ t: 'open', sid: 'c', name: 'saved-pw', cols: 80, rows: 24 });
     const con3 = await waitFor(m => (m.t === 'state' && m.sid === 'c' && m.state !== 'connecting') || (m.t === 'ask' && m.sid === 'c'), 10000, 'saved pw');
     ok('使用配置里保存的密码', con3.t === 'state' && con3.state === 'connected');
+
+    // ---- 上传文件到服务器（SFTP，写进演示服务器的沙盒目录） ----
+    const hello = await waitFor(m => m.t === 'hello', 3000, 'hello');
+    const token = hello.upToken;
+    const post = (p, body, headers = {}) => new Promise(resolve => {
+      const q = http.request({ host: '127.0.0.1', port: PORT, path: p, method: 'POST', agent: false, headers: { 'Content-Length': body.length, Origin: `http://127.0.0.1:${PORT}`, 'X-GridLink-Token': token, ...headers } }, res => {
+        let b = ''; res.on('data', d => { b += d; }); res.on('end', () => { let j = null; try { j = JSON.parse(b); } catch { /* */ } resolve({ status: res.statusCode, json: j }); });
+      });
+      q.on('error', () => resolve({ status: 0, json: null }));
+      q.end(body);
+    });
+    const upUrl = (sid, dir, rel, extra = '') => `/upload?sid=${sid}&dir=${encodeURIComponent(dir)}&rel=${encodeURIComponent(rel)}&batch=t1${extra}`;
+    const home = path.join(sftpRoot, 'home', 'demo');
+    ok('上传：页面拿到一次性令牌', /^[0-9a-f]{48}$/.test(token || ''));
+    sendj({ t: 'upCheck', rid: 1, sid: 'a', dir: '~/up-test', files: ['a.txt'] });
+    const chk = await waitFor(m => m.t === 'upCheck' && m.rid === 1, 8000, 'upCheck');
+    ok('上传前检查：解析 ~ 目录、目录不存在、没有同名文件', chk.ok && chk.dir === '/home/demo/up-test' && chk.dirExists === false && chk.exists.length === 0, JSON.stringify(chk));
+    const u1 = await post(upUrl('a', '~/up-test', 'a.txt'), Buffer.from('hello gridlink 你好'));
+    ok('上传文件（自动建目录）', u1.status === 200 && u1.json.ok && u1.json.path === '/home/demo/up-test/a.txt' && fs.readFileSync(path.join(home, 'up-test', 'a.txt'), 'utf8') === 'hello gridlink 你好', JSON.stringify(u1.json));
+    const u2 = await post(upUrl('a', '~/up-test', 'a.txt'), Buffer.from('second'));
+    ok('同名文件默认不覆盖', u2.status === 409 && u2.json.exists === true && fs.readFileSync(path.join(home, 'up-test', 'a.txt'), 'utf8') === 'hello gridlink 你好');
+    const u3 = await post(upUrl('a', '~/up-test', 'a.txt', '&overwrite=1'), Buffer.from('second'));
+    ok('确认后覆盖', u3.status === 200 && u3.json.replaced === true && fs.readFileSync(path.join(home, 'up-test', 'a.txt'), 'utf8') === 'second');
+    const bin = require('crypto').randomBytes(700 * 1024);
+    const u4 = await post(upUrl('a', 'up-test', 'folder/sub/b.bin'), bin);
+    ok('上传文件夹里的文件（相对路径、二进制 700KB 完整）', u4.status === 200 && fs.readFileSync(path.join(home, 'up-test', 'folder', 'sub', 'b.bin')).equals(bin), JSON.stringify(u4.json));
+    const u5 = await post(upUrl('b', '/home/demo/up-test', 'via-jump.txt'), Buffer.from('jump'));
+    ok('经跳板机的会话也能上传', u5.status === 200 && fs.readFileSync(path.join(home, 'up-test', 'via-jump.txt'), 'utf8') === 'jump', JSON.stringify(u5.json));
+    ok('上传完不留临时文件', !fs.readdirSync(path.join(home, 'up-test')).some(n => n.endsWith('.part')));
+    sendj({ t: 'upCheck', rid: 2, sid: 'a', dir: '~/up-test', files: ['a.txt', 'new.txt', 'folder/sub/b.bin'] });
+    const chk2 = await waitFor(m => m.t === 'upCheck' && m.rid === 2, 8000, 'upCheck2');
+    ok('上传前检查：找出已存在的文件', chk2.ok && chk2.dirExists && chk2.exists.join() === 'a.txt,folder/sub/b.bin', JSON.stringify(chk2.exists));
+    ok('上传：没有令牌被拒绝', (await post(upUrl('a', '~', 'x.txt'), Buffer.from('x'), { 'X-GridLink-Token': 'bad' })).status === 403);
+    ok('上传：外部网页来源被拒绝', (await post(upUrl('a', '~', 'x.txt'), Buffer.from('x'), { Origin: 'http://evil.example' })).status === 403);
+    ok('上传：不存在的会话被拒绝', (await post(upUrl('zzz', '~', 'x.txt'), Buffer.from('x'))).status === 409);
+    const trav = await post(upUrl('a', '~/up-test', '../../escape.txt'), Buffer.from('x'));
+    ok('上传：文件名不能带 .. 跳出目录', trav.status === 500 && /不合法/.test(trav.json.msg) && !fs.existsSync(path.join(home, 'escape.txt')) && !fs.existsSync(path.join(sftpRoot, 'home', 'escape.txt')));
+    // 中途取消：发一半就断开，服务器上不能留下半个文件或临时文件
+    await new Promise(resolve => {
+      const q = http.request({ host: '127.0.0.1', port: PORT, path: upUrl('a', '~/up-test', 'half.bin'), method: 'POST', agent: false, headers: { 'Content-Length': 2 * 1048576, 'X-GridLink-Token': token } });
+      q.on('error', () => resolve());
+      q.write(Buffer.alloc(256 * 1024, 1));
+      setTimeout(() => { q.destroy(); resolve(); }, 400);
+    });
+    await sleep(1200);
+    ok('上传中途取消：不留半个文件和临时文件', !fs.existsSync(path.join(home, 'up-test', 'half.bin')) && !fs.readdirSync(path.join(home, 'up-test')).some(n => n.endsWith('.part')));
+    sendj({ t: 'upDone', sid: 'a', batch: 't1' });
+    const upAud = await waitFor(m => m.t === 'audit' && m.ev.type === 'file', 5000, 'upload audit').catch(() => null);
+    ok('上传写入审计日志（文件数、大小、目录）', upAud && /上传到 demo：4 个文件/.test(upAud.ev.msg) && /覆盖 1 个/.test(upAud.ev.msg), upAud && upAud.ev.msg);
 
     // ---- 连接失败的中文提示 ----
     sendj({ t: 'open', sid: 'd', name: 'dead', cols: 80, rows: 24 });

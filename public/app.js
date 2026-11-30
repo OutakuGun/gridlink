@@ -78,6 +78,8 @@
       case 'audit': addAudit(m.ev, true); break;
       case 'auditHistory': $('audit').innerHTML = ''; m.list.forEach(ev => addAudit(ev, false)); break;
       case 'saved': onSaved(m); break;
+      case 'hello': UP.token = m.upToken || ''; break;
+      case 'upCheck': { const r = UP.waits.get(m.rid); if (r) { UP.waits.delete(m.rid); r(m); } break; }
       default:
     }
   }
@@ -422,7 +424,7 @@
   }
   function renderTabs() {
     $('empty').hidden = S.sessions.length > 0;
-    $('tabs').innerHTML = S.sessions.map(s => `<div class="tab st-${s.state === 'connected' ? 'live' : s.state}${s === S.active ? ' on' : ''}" role="tab" aria-selected="${s === S.active}" data-sid="${s.sid}" tabindex="0" title="${s.state === 'closed' || s.state === 'error' ? '双击重新连接' : esc(s.name)}">
+    $('tabs').innerHTML = S.sessions.map(s => `<div class="tab st-${s.state === 'connected' ? 'live' : s.state}${s === S.active ? ' on' : ''}" role="tab" aria-selected="${s === S.active}" data-sid="${s.sid}" tabindex="0" title="${s.state === 'closed' || s.state === 'error' ? '双击重新连接' : esc(s.name) + ' · 双击再开一个会话'}">
         <i class="dot"></i>${esc(s.name)}${s.unread && s !== S.active ? '<i class="unread" title="有新输出"></i>' : ''}
         <button class="x" type="button" data-close="${s.sid}" aria-label="关闭 ${esc(s.name)}">×</button></div>`).join('') +
       `<button class="tab add" type="button" id="tabAdd" title="打开命令面板（Ctrl+Shift+K）">＋ 新会话</button>`;
@@ -435,14 +437,24 @@
     } else $('tpath').textContent = '未连接';
     updateTimer();
   }
+  // 双击标签：断开的 → 重新连接；已连接（或正在连接）的 → 再开一个连到同一台服务器的新会话。
+  // 单击会重绘整排标签，浏览器原生的 dblclick 在重绘后不触发，所以自己判断：同一个标签 450ms 内点两次
+  let tabClick = { sid: null, at: 0 };
   $('tabs').addEventListener('click', e => {
     const x = e.target.closest('[data-close]'); if (x) { const s = bySid(x.dataset.close); if (s) closeTab(s); return; }
-    const t = e.target.closest('.tab[data-sid]'); if (t) { const s = bySid(t.dataset.sid); if (s) activate(s); }
-  });
-  $('tabs').addEventListener('dblclick', e => {
     const t = e.target.closest('.tab[data-sid]'); if (!t) return;
-    const s = bySid(t.dataset.sid); if (s && (s.state === 'closed' || s.state === 'error')) reconnect(s);
+    const s = bySid(t.dataset.sid); if (!s) return;
+    const now = performance.now();
+    if (tabClick.sid === s.sid && now - tabClick.at < 450) { tabClick = { sid: null, at: 0 }; tabDouble(s); return; }
+    tabClick = { sid: s.sid, at: now };
+    activate(s);
   });
+  function tabDouble(s) {
+    if (s.state === 'closed' || s.state === 'error') { reconnect(s); return; }
+    if (!S.byName[s.name]) { toast(`配置里已经没有 ${s.name} 了`, true); return; }
+    openSession(s.name);
+    toast(`已为 ${s.name} 新开一个会话`);
+  }
   $('tabs').addEventListener('auxclick', e => { if (e.button !== 1) return; const t = e.target.closest('.tab[data-sid]'); if (t) { const s = bySid(t.dataset.sid); if (s) closeTab(s); } });
   $('tabs').addEventListener('keydown', e => { const t = e.target.closest('.tab[data-sid]'); if (t && e.key === 'Enter') { const s = bySid(t.dataset.sid); if (s) activate(s); } });
   new ResizeObserver(() => { if (S.active) { try { S.active.fit.fit(); } catch { /* */ } } }).observe(panes);
@@ -479,6 +491,212 @@
     if (S.broadcast) $('bcbar').innerHTML = `▲ 广播中 · 键盘输入同时发送到：${live.map(s => `<span class="t">${esc(s.name)}</span>`).join('')}`;
   }
   $('bcBtn').onclick = () => setBroadcast(!S.broadcast);
+
+  /* ---- 上传文件到服务器（SFTP） ----
+     入口：顶栏 ⇪、命令面板、把文件 / 文件夹拖到终端上。传到当前标签的服务器。
+     先选目标目录（自动识别终端提示符里的当前目录），同名文件问是否覆盖，再逐个上传并显示进度，可随时取消。 */
+  const UP = { token: '', rid: 0, waits: new Map(), job: null };
+  const fmtSize = n => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`);
+  const liveActive = () => (S.active && S.active.state === 'connected' ? S.active : null);
+  // 从终端最后几行的提示符里找当前目录，例如 demo@web-01:~/app$ 或 root@db:/var/log#
+  function cwdGuess(s) {
+    try {
+      const b = s.term.buffer.active, last = b.baseY + b.cursorY;
+      for (let y = last; y >= Math.max(0, last - 3); y--) {
+        const line = b.getLine(y); if (!line) continue;
+        const m = /[:\s]((?:~|\/)[^\s:$#>]*)\s*[$#>%]\s*$/.exec(line.translateToString(true));
+        if (m) return m[1];
+      }
+    } catch { /* */ }
+    return '';
+  }
+  function upCheck(s, dir, files) {
+    return new Promise(resolve => {
+      const rid = ++UP.rid;
+      UP.waits.set(rid, resolve);
+      wsSend({ t: 'upCheck', rid, sid: s.sid, dir, files });
+      setTimeout(() => { if (UP.waits.delete(rid)) resolve({ ok: false, msg: '服务器没有响应，请稍后再试' }); }, 20000);
+    });
+  }
+  // 拖进来的东西 → [{ file, rel }]；文件夹会展开成里面的所有文件（rel 带子目录）
+  function filesFromDrop(dt) {
+    const entries = [...(dt.items || [])].filter(i => i.kind === 'file').map(i => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null)).filter(Boolean);
+    const plain = [...(dt.files || [])];
+    return (async () => {
+      if (!entries.length) return plain.map(f => ({ file: f, rel: f.name }));
+      const out = [];
+      const readAll = d => new Promise(res => { const r = d.createReader(), all = []; const next = () => r.readEntries(es => { if (!es.length) { res(all); return; } all.push(...es); next(); }, () => res(all)); next(); });
+      const walk = async (e, prefix) => {
+        if (out.length >= 5000) return;
+        if (e.isFile) { const f = await new Promise((res, rej) => e.file(res, rej)).catch(() => null); if (f) out.push({ file: f, rel: prefix + e.name }); }
+        else if (e.isDirectory) for (const c of await readAll(e)) await walk(c, prefix + e.name + '/');
+      };
+      for (const e of entries) await walk(e, '');
+      return out;
+    })();
+  }
+  const fromInput = inp => [...inp.files].map(f => ({ file: f, rel: f.webkitRelativePath || f.name }));
+
+  // 上传对话框：items 为空时先让用户选文件
+  function openUpload(items, s) {
+    s = s || liveActive();
+    if (!s) { toast(S.sessions.length ? '当前标签没有连上，连上以后再上传' : '先连接一台服务器，再上传文件', true); return; }
+    if (UP.job && !UP.job.done) { toast('上一批文件还在上传，等它传完或先取消', true); return; }
+    if (S.asks.length || (!$('dlg').hidden && !upDlgOpen())) { toast('请先处理弹出的对话框', true); return; }
+    items = items || [];
+    const guess = cwdGuess(s);
+    const last = store.get('upDir:' + s.name, '');
+    let dir = guess || last || '~', step = 'pick', conflict = null;
+    const render = () => {
+      const total = items.reduce((a, i) => a + i.file.size, 0);
+      const chips = [...new Set([guess, last, '~', '/tmp'].filter(Boolean))].map(d => `<button class="chip-d" type="button" data-updir="${esc(d)}">${d === guess ? '终端当前目录 · ' : d === last ? '上次 · ' : ''}${esc(d)}</button>`).join('');
+      const list = items.slice(0, 8).map(i => `<li><span>${esc(i.rel)}</span><small>${fmtSize(i.file.size)}</small></li>`).join('') + (items.length > 8 ? `<li class="more">…还有 ${items.length - 8} 个文件</li>` : '');
+      openDlg({
+        eyebrow: 'UPLOAD · SFTP · ' + s.name,
+        title: '上传到服务器',
+        body: `${items.length ? `<div class="up-sum"><b>${items.length}</b> 个文件 · ${fmtSize(total)}</div><ul class="up-list">${list}</ul>`
+            : `<div class="up-pick"><p>选择要上传的文件，或者直接把文件 / 文件夹拖到左边的终端上。</p></div>`}
+          <div class="up-pickbar"><button class="btn sm" type="button" id="upPickF">选择文件…</button><button class="btn sm" type="button" id="upPickD">选择文件夹…</button></div>
+          <div class="field"><label class="fl" for="upDirIn">上传到服务器上的目录</label><input class="in mono" id="upDirIn" value="${esc(dir)}" spellcheck="false" autocomplete="off"></div>
+          <div class="up-chips">${chips}</div>
+          <p class="hint">支持 <code>~</code> 和相对路径（相对家目录）；目录不存在会自动创建。经跳板机的服务器也能直接传。</p>
+          ${conflict ? `<div class="note warn">${conflict.dirExists ? '' : `目录 <code>${esc(conflict.dir)}</code> 还不存在，上传时会自动创建。<br>`}${conflict.exists.length ? `<b>${conflict.exists.length}</b> 个文件在服务器上已经存在：${conflict.exists.slice(0, 4).map(esc).join('、')}${conflict.exists.length > 4 ? ' 等' : ''}` : ''}</div>
+            ${conflict.exists.length ? `<label class="opt-row" for="upOver"><span class="opt-ico" data-icon="shield"></span><span class="opt-txt"><b>覆盖已存在的文件</b><small>不勾选就跳过这些文件，只上传新的</small></span><input class="switch" type="checkbox" id="upOver"></label>` : ''}` : ''}
+          <div class="note bad" id="upErr" hidden></div>`,
+        actions: [{ label: '取消', cls: 'ghost', run: closeDlg }, { label: step === 'confirm' ? '继续上传' : '上传', cls: 'pri', id: 'upGo', run: go }],
+      });
+      // 右上角 × 和 Esc 也能关掉；如果这时弹出的已经是密码 / 指纹询问，交给原来的逻辑回答它
+      dlgResolve = () => { dlgResolve = null; if (upDlgOpen()) closeDlg(); else dismissDlg(); };
+      $('upGo').disabled = !items.length;
+      $('upPickF').onclick = () => { dir = $('upDirIn').value; $('upFiles').value = ''; $('upFiles').click(); };
+      $('upPickD').onclick = () => { dir = $('upDirIn').value; $('upFolder').value = ''; $('upFolder').click(); };
+      $('upDirIn').addEventListener('input', () => { if (step === 'confirm') { step = 'pick'; conflict = null; dir = $('upDirIn').value; render(); $('upDirIn').focus(); } });
+      $('upDirIn').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+      document.querySelectorAll('[data-updir]').forEach(b => { b.onclick = () => { dir = b.dataset.updir; step = 'pick'; conflict = null; render(); }; });
+      setTimeout(() => { const i = $('upDirIn'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 0);
+    };
+    UP.addItems = more => { items = items.concat(more).slice(0, 5000); step = 'pick'; conflict = null; render(); };
+    async function go() {
+      if (!items.length || $('upGo').disabled) return;
+      if (s.state !== 'connected') { $('upErr').textContent = '会话已经断开，请重新连接后再上传'; $('upErr').hidden = false; return; }
+      dir = $('upDirIn').value.trim() || '~';
+      if (step === 'confirm' && conflict) {
+        const over = !!($('upOver') && $('upOver').checked);
+        closeDlg();
+        runUpload(s, items, conflict.dir, over, over ? new Set() : new Set(conflict.exists));
+        return;
+      }
+      $('upGo').disabled = true; $('upGo').textContent = '检查中…';
+      const r = await upCheck(s, dir, items.map(i => i.rel));
+      if ($('dlg').hidden) return;
+      if (!r.ok) { $('upGo').disabled = false; $('upGo').textContent = '上传'; $('upErr').textContent = r.msg || '检查目录失败'; $('upErr').hidden = false; return; }
+      if (r.exists.length || !r.dirExists) { conflict = r; step = 'confirm'; render(); return; }
+      closeDlg();
+      runUpload(s, items, r.dir, false, new Set());
+    }
+    render();
+  }
+  const upDlgOpen = () => !$('dlg').hidden && !!$('upDirIn'); // 当前弹出的是上传对话框（不是密码框等）
+  for (const id of ['upFiles', 'upFolder']) $(id).addEventListener('change', e => { const it = fromInput(e.target); if (it.length && UP.addItems && upDlgOpen()) UP.addItems(it); });
+
+  // 逐个上传（一次一个，SFTP 通道不会被挤爆），显示总进度、速度、每个文件的状态
+  function runUpload(s, items, dir, overwrite, skip) {
+    store.set('upDir:' + s.name, dir);
+    const list = items.filter(i => !skip.has(i.rel));
+    const job = UP.job = { s, dir, list, done: false, cancelled: false, xhr: null, ok: 0, fail: 0, skipped: items.length - list.length, sent: 0, total: list.reduce((a, i) => a + i.file.size, 0), t0: performance.now() };
+    const batch = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    const X = $('xfer'), rows = $('xfList');
+    X.hidden = false; X.classList.remove('done', 'bad');
+    $('xfTitle').textContent = `上传到 ${s.name}`;
+    $('xfCancel').hidden = false; $('xfClose').hidden = true;
+    rows.innerHTML = list.slice(0, 300).map((i, k) => `<div class="xf-row" data-k="${k}"><span class="n" title="${esc(i.rel)}">${esc(i.rel)}</span><small>${fmtSize(i.file.size)}</small><em>等待</em></div>`).join('') +
+      (list.length > 300 ? `<div class="xf-row more">…还有 ${list.length - 300} 个文件</div>` : '');
+    const rowOf = k => rows.querySelector(`.xf-row[data-k="${k}"]`);
+    const mark = (k, cls, txt) => { const r = rowOf(k); if (!r) return; r.className = 'xf-row ' + cls; r.querySelector('em').textContent = txt; if (cls === 'run') r.scrollIntoView({ block: 'nearest' }); };
+    const sum = () => {
+      const sec = Math.max(0.3, (performance.now() - job.t0) / 1000);
+      $('xfSum').textContent = `${job.ok + job.fail}/${list.length} · ${fmtSize(job.sent)} / ${fmtSize(job.total)}${job.done ? '' : ' · ' + fmtBytes(job.sent / sec)}`;
+      $('xfBar').style.width = (job.total ? Math.min(100, job.sent / job.total * 100) : 100) + '%';
+    };
+    astroSay(`开始往 ${s.name} 送 ${list.length} 个文件～`, 'think', 3000);
+    (async () => {
+      for (let k = 0; k < list.length && !job.cancelled; k++) {
+        const it = list[k], base = job.sent;
+        mark(k, 'run', '0%');
+        const r = await new Promise(resolve => {
+          const xhr = job.xhr = new XMLHttpRequest();
+          const q = new URLSearchParams({ sid: s.sid, dir, rel: it.rel, batch, overwrite: overwrite ? '1' : '0' });
+          xhr.open('POST', '/upload?' + q.toString());
+          xhr.setRequestHeader('X-GridLink-Token', UP.token);
+          xhr.upload.onprogress = e => { if (!e.lengthComputable) return; job.sent = base + e.loaded; mark(k, 'run', Math.floor(e.loaded / Math.max(1, e.total) * 100) + '%'); sum(); };
+          xhr.onload = () => { let j = null; try { j = JSON.parse(xhr.responseText); } catch { /* */ } resolve(j || { ok: false, msg: `HTTP ${xhr.status}` }); };
+          xhr.onerror = () => resolve({ ok: false, msg: '和本机后台的连接断了' });
+          xhr.onabort = () => resolve({ ok: false, msg: '已取消', aborted: true });
+          xhr.send(it.file);
+        });
+        job.sent = base + it.file.size;
+        if (r.ok) { job.ok++; mark(k, 'ok', r.replaced ? '✓ 已覆盖' : '✓'); }
+        else { job.fail++; mark(k, 'bad', (r.aborted ? '' : '✕ ') + (r.msg || '失败')); if (r.aborted) job.sent = base; }
+        sum();
+        if (!r.ok && /会话已断开|页面已过期/.test(r.msg || '')) { job.cancelled = true; toast(r.msg, true); }
+      }
+      if (job.cancelled) for (let k = job.ok + job.fail; k < list.length; k++) mark(k, 'skip', '已取消');
+      job.done = true; job.xhr = null;
+      wsSend({ t: 'upDone', sid: s.sid, batch, cancelled: job.cancelled });
+      $('xfCancel').hidden = true; $('xfClose').hidden = false;
+      sum();
+      const extra = (job.skipped ? `，跳过已存在的 ${job.skipped} 个` : '') + (job.fail ? `，失败 ${job.fail} 个` : '');
+      if (job.fail || job.cancelled) {
+        X.classList.add('bad');
+        toast(`${job.cancelled ? '上传已取消' : '上传完成'}：成功 ${job.ok} 个${extra}`, !job.ok);
+        if (!job.ok) astroSay('呜…文件没送过去，看看面板里的原因吧', 'sad', 4200);
+      } else {
+        X.classList.add('done');
+        toast(`已上传 ${job.ok} 个文件到 ${s.name}:${dir}${extra}`);
+        astroSay(`${job.ok} 个文件已经送到 ${s.name} 啦！`, 'happy', 3600);
+        const r = $('xfer').getBoundingClientRect(); fx.confetti(r.left + r.width / 2, r.top + 20);
+        setTimeout(() => { if (UP.job === job) X.hidden = true; }, 6000);
+      }
+    })();
+  }
+  $('xfCancel').onclick = () => { const j = UP.job; if (!j || j.done) return; j.cancelled = true; if (j.xhr) j.xhr.abort(); };
+  $('xfClose').onclick = () => { $('xfer').hidden = true; };
+  $('upBtn').onclick = () => openUpload();
+
+  // 拖文件到终端上：显示“松开上传到 xxx”，松开后打开上传对话框；拖到页面别处不让浏览器打开文件
+  (() => {
+    const tb = $('tbody'), dz = $('dropZone');
+    const hasFiles = e => !!(e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files'));
+    let depth = 0;
+    const hide = () => { depth = 0; dz.hidden = true; };
+    tb.addEventListener('dragenter', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); depth++;
+      const s = liveActive();
+      $('dropTxt').textContent = s ? `松开上传到 ${s.name}` : '先连接一台服务器，再拖文件上来';
+      dz.classList.toggle('no', !s); dz.hidden = false;
+    });
+    tb.addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = liveActive() ? 'copy' : 'none'; });
+    tb.addEventListener('dragleave', e => { if (!hasFiles(e)) return; if (--depth <= 0) hide(); });
+    tb.addEventListener('drop', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); e.stopPropagation(); hide();
+      const s = liveActive();
+      if (!s) { toast('先连接一台服务器，再拖文件上来', true); return; }
+      const p = filesFromDrop(e.dataTransfer); // 要在 drop 事件里同步取出条目
+      p.then(items => { if (!items.length) { toast('没有可以上传的文件（空文件夹不会上传）', true); return; } if (upDlgOpen() && UP.addItems) UP.addItems(items); else openUpload(items, s); });
+    });
+    document.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+    document.addEventListener('drop', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (upDlgOpen() && UP.addItems) { // 上传对话框开着时，拖到对话框上也能加文件
+        filesFromDrop(e.dataTransfer).then(items => { if (items.length) UP.addItems(items); });
+        return;
+      }
+      toast('把文件拖到左边的终端上就能上传到服务器');
+    });
+  })();
 
   function toggleMax() {
     const c = $('center'); const on = !c.classList.contains('max');
@@ -647,7 +865,7 @@
   setInterval(renderTicker, 5000);
 
   /* ================= 审计流 ================= */
-  const TAG = { conn: 'CONN', fail: 'FAIL', key: 'KEY', cfg: 'CFG', cast: 'CAST', net: 'NET' };
+  const TAG = { conn: 'CONN', fail: 'FAIL', key: 'KEY', cfg: 'CFG', cast: 'CAST', net: 'NET', file: 'FILE' };
   function addAudit(ev, fresh) {
     const el = $('audit');
     const d = new Date(ev.time);
@@ -961,6 +1179,7 @@
       { label: '添加服务器', hint: '新建', run: () => openForm(null) },
       { label: '检测所有服务器的连通性', hint: '检测', run: () => wsSend({ t: 'probe' }) },
       { label: S.broadcast ? '关闭广播输入' : '开启广播输入', hint: '广播 broadcast', run: () => setBroadcast(!S.broadcast) },
+      { label: S.active && S.active.state === 'connected' ? `上传文件到 ${S.active.name}` : '上传文件到服务器', hint: '上传 upload sftp', run: () => openUpload() },
       { label: '清空当前终端屏幕', hint: 'clear', run: () => S.active && S.active.term.clear() },
       { label: '终端最大化 / 还原', hint: '布局', run: toggleMax },
       { label: '字体放大', hint: 'A+', run: () => setFont(S.font + 1) },
@@ -1066,7 +1285,7 @@
 
   // 宣传视频演示（npm run promo 打开的 ?promo=1 页面）：把演示脚本需要用到的函数交给 promo.js
   if (/[?&]promo=1(&|$)/.test(location.search)) {
-    window.GLP = { S, $, openSession, closeTab, input, activate, setBroadcast, openPalette, select, toggleMax, toggleMapMax, openForm, openSettings, toast, globe: () => globe, fx, astroSay };
+    window.GLP = { S, $, openSession, closeTab, input, activate, setBroadcast, openPalette, select, toggleMax, toggleMapMax, openForm, openSettings, toast, globe: () => globe, fx, astroSay, openUpload, upJob: () => UP.job };
     const sc = document.createElement('script'); sc.src = 'promo.js'; document.body.appendChild(sc);
   }
 })();

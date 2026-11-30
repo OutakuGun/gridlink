@@ -33,6 +33,7 @@
       <button class="btn sm" id="fontUp" type="button" title="放大字体">A+</button>
       <button class="btn sm" id="fontDown" type="button" title="缩小字体">A−</button>
       <button class="btn sm" id="bcBtn" type="button" aria-pressed="false" title="广播：键盘输入同时发到所有已连接的会话">⇶</button>
+      <button class="btn sm" id="upBtn" type="button" title="上传文件到当前服务器（也可以直接把文件或文件夹拖到终端上）">⇪</button>
       <button class="btn sm" id="restoreBtn" type="button" title="显示地图" hidden>◱</button>
       </div>
     </div>
@@ -84,8 +85,18 @@
         <div class="tbody" id="tbody">
           <div class="panes" id="panes"></div>
           <div class="empty" id="empty" hidden></div>
+          <!-- 拖文件到终端上：松开就上传到这个会话的服务器 -->
+          <div class="dropzone" id="dropZone" hidden><div class="dz-in"><b>⇪</b><span id="dropTxt">松开上传</span></div></div>
         </div>
         <div class="bcbar" id="bcbar" hidden></div>
+        <!-- 上传进度 -->
+        <div class="xfer" id="xfer" hidden>
+          <div class="xf-head"><b id="xfTitle">上传</b><span id="xfSum"></span><button class="x" type="button" id="xfCancel" title="取消上传">取消</button><button class="x" type="button" id="xfClose" title="关闭" hidden>×</button></div>
+          <div class="xf-bar"><i id="xfBar"></i></div>
+          <div class="xf-list" id="xfList"></div>
+        </div>
+        <input type="file" id="upFiles" multiple hidden>
+        <input type="file" id="upFolder" webkitdirectory multiple hidden>
       </div>
     </section>
 
