@@ -418,13 +418,14 @@
     };
     const colorCache = {};
     const col = c => colorCache[c] || (colorCache[c] = color(c));
-    function addPlace(text, lon, lat, far, sty, h, dy) {
+    // near：比这更近就隐藏（山脉、裂谷、海域这种大区域，拉得很近时名字挂在哪个点上都不对）
+    function addPlace(text, lon, lat, far, sty, h, dy, near = 0) {
       placeLabels.add({
         position: C.Cartesian3.fromDegrees(lon, lat, h), text, font: sty.font,
         fillColor: col(sty.fill), outlineColor: col(sty.out), outlineWidth: sty.ow, style: C.LabelStyle.FILL_AND_OUTLINE,
         horizontalOrigin: C.HorizontalOrigin.CENTER, verticalOrigin: dy ? C.VerticalOrigin.BOTTOM : C.VerticalOrigin.CENTER,
         pixelOffset: new C.Cartesian2(0, dy || 0),
-        distanceDisplayCondition: new C.DistanceDisplayCondition(0, far), translucencyByDistance: new C.NearFarScalar(far * 0.75, 1, far, 0),
+        distanceDisplayCondition: new C.DistanceDisplayCondition(near, far), translucencyByDistance: new C.NearFarScalar(far * 0.75, 1, far, 0),
         disableDepthTestDistance: 2.5e6,
       });
     }
@@ -437,9 +438,11 @@
     }
     fetch('/earth/places.json').then(r => r.json()).then(P => {
       const jobs = [];
-      for (const [n, lon, lat, z] of P.m || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 6e7), STY.sea, 0));
+      // 最大显示级别 zx：拉近到超过这一级就隐藏（数据里有的才用）
+      const nearOf = (zx, base) => (zx ? farOf(zx + 1, base) : 0);
+      for (const [n, lon, lat, z, zx] of P.m || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 6e7), STY.sea, 0, 0, nearOf(zx, 6e7)));
       for (const [n, lon, lat, z] of P.a || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 3e7), STY.admin, 3000));
-      for (const [n, lon, lat, z, k] of P.g || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 4.2e7), k === 'm' ? STY.range : k === 'd' ? STY.desert : STY.other, 3000));
+      for (const [n, lon, lat, z, k, zx] of P.g || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 4.2e7), k === 'm' ? STY.range : k === 'd' ? STY.desert : STY.other, 3000, 0, nearOf(zx, 4.2e7)));
       for (const [n, lon, lat, z, e] of P.p || []) jobs.push(() => addPlace(`▲ ${n} ${e}m`, lon, lat, farOf(z, 3e7), STY.peak, 6000));
       for (const [n, lon, lat, z, cap] of P.c || []) jobs.push(() => { const far = farOf(z, 4.2e7); addDot(lon, lat, far, cap === 2); addPlace(n, lon, lat, far, cap === 2 ? STY.cap : STY.city, 3000, -8); });
       let i = 0;
