@@ -104,7 +104,8 @@
             }),
           };
           cache.set(key, e);
-          if (cache.size > 300) cache.delete(cache.keys().next().value);
+          // 只是让“底色 / 灯光”两个图层共用同一次加工，两边都取走就删；被取消、只取了一边的最多留 64 个（以前 300 个 × 两张图）
+          if (cache.size > 64) cache.delete(cache.keys().next().value);
         }
         if (--e.left <= 0) cache.delete(key);
         return e.p.then(o => o && o[which]);
@@ -336,7 +337,9 @@
     globe.atmosphereHueShift = 0; globe.atmosphereSaturationShift = 0.05;
     if (scene.skyAtmosphere) { scene.skyAtmosphere.hueShift = 0; scene.skyAtmosphere.saturationShift = 0.1; scene.skyAtmosphere.brightnessShift = 0; } // 自然的蓝色大气
     globe.depthTestAgainstTerrain = false;
-    globe.tileCacheSize = 250;
+    // 屏幕外的瓦片留多少块（每块瓦片要叠 4～6 个图层的贴图，都占显存）。Cesium 默认 100；
+    // 以前设 250，转一圈后显存一直不放。转回来时瓦片从硬盘缓存重新读，很快
+    globe.tileCacheSize = 100;
     globe.maximumScreenSpaceError = 2; // 越小越清晰（加载更高一级的瓦片），2 是清晰和流畅之间的折中
     globe.preloadSiblings = false;
     scene.fog.enabled = true;
@@ -460,21 +463,27 @@
     let placesData = null; // 本地地名库，搜索时用
     fetch('/earth/places.json').then(r => r.json()).then(P => {
       placesData = P;
-      const jobs = [];
+      const jobs = [], add = (far, fn) => jobs.push({ far, fn });
       // 最大显示级别 zx：拉近到超过这一级就隐藏（数据里有的才用）
       const nearOf = (zx, base) => (zx ? farOf(zx + 1, base) : 0);
-      for (const [n, lon, lat, z, zx] of P.m || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 6e7), STY.sea, 0, 0, nearOf(zx, 6e7)));
-      for (const [n, lon, lat, z] of P.a || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 3e7), STY.admin, 3000));
-      for (const [n, lon, lat, z, k, zx] of P.g || []) jobs.push(() => addPlace(n, lon, lat, farOf(z, 4.2e7), k === 'm' ? STY.range : k === 'd' ? STY.desert : STY.other, 3000, 0, nearOf(zx, 4.2e7)));
-      for (const [n, lon, lat, z, e] of P.p || []) jobs.push(() => addPlace(`▲ ${n} ${e}m`, lon, lat, farOf(z, 3e7), STY.peak, 6000));
-      for (const [n, lon, lat, z, cap] of P.c || []) jobs.push(() => { const far = farOf(z, 4.2e7); addDot(lon, lat, far, cap === 2); addPlace(n, lon, lat, far, cap === 2 ? STY.cap : STY.city, 3000, -8); });
+      for (const [n, lon, lat, z, zx] of P.m || []) { const far = farOf(z, 6e7); add(far, () => addPlace(n, lon, lat, far, STY.sea, 0, 0, nearOf(zx, 6e7))); }
+      for (const [n, lon, lat, z] of P.a || []) { const far = farOf(z, 3e7); add(far, () => addPlace(n, lon, lat, far, STY.admin, 3000)); }
+      for (const [n, lon, lat, z, k, zx] of P.g || []) { const far = farOf(z, 4.2e7); add(far, () => addPlace(n, lon, lat, far, k === 'm' ? STY.range : k === 'd' ? STY.desert : STY.other, 3000, 0, nearOf(zx, 4.2e7))); }
+      for (const [n, lon, lat, z, e] of P.p || []) { const far = farOf(z, 3e7); add(far, () => addPlace(`▲ ${n} ${e}m`, lon, lat, far, STY.peak, 6000)); }
+      for (const [n, lon, lat, z, cap] of P.c || []) { const far = farOf(z, 4.2e7); add(far, () => { addDot(lon, lat, far, cap === 2); addPlace(n, lon, lat, far, cap === 2 ? STY.cap : STY.city, 3000, -8); }); }
+      // 按需创建：一万四千个地名以前一打开就全部建好（每个字都要画进文字贴图、占一块显存），
+      // 其实远看时只显示几百个。现在按“从多远开始显示”排好，相机拉到差不多的距离才建出来，建过的不再删
+      // （地名离相机至少有相机的高度那么远，所以 far 比 0.8 倍高度还小的，现在肯定显示不出来）
+      jobs.sort((a, b) => b.far - a.far);
       let i = 0;
-      (function batch() { // 一万多个地名分批加，不卡页面
-        const end = Math.min(jobs.length, i + 700);
-        for (; i < end; i++) jobs[i]();
+      scene.postRender.addEventListener(function fill() {
+        if (i >= jobs.length) { scene.postRender.removeEventListener(fill); return; }
+        const need = camera.positionCartographic.height * 0.8;
+        if (jobs[i].far < need) return;
+        for (let n = 0; n < 700 && i < jobs.length && jobs[i].far >= need; n++) jobs[i++].fn(); // 一次最多建 700 个，不卡页面
         scene.requestRender();
-        if (i < jobs.length) setTimeout(batch, 30);
-      })();
+      });
+      scene.requestRender();
     }).catch(() => {});
     api.setPlaces = on => { placeLabels.show = on; placeDots.show = on; scene.requestRender(); };
 
