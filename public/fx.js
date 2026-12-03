@@ -48,7 +48,7 @@
   }
   function bgLoop(t) {
     requestAnimationFrame(bgLoop);
-    if (mode === 'off' || document.hidden) return;
+    if (mode === 'off' || document.hidden || !document.hasFocus()) return; // 窗口不在前台时星空停住（画面保留），不占资源
     if (t - bgLast < (mode === 'lite' ? 160 : 80)) return; // 星空每秒 12 帧就够了
     const dt = Math.min(200, t - (bgLast || t)); bgLast = t;
     if (mode === 'full' && !meteor && Math.random() < 0.005) meteor = { x: W * (0.3 + Math.random() * 0.7), y: Math.random() * H * 0.45, dx: -(300 + Math.random() * 260), dy: 130 + Math.random() * 110, t0: t };
@@ -108,26 +108,8 @@
     b.appendChild(s); setTimeout(() => s.remove(), 650);
   });
 
-  /* ---------- 吉祥物「小 G」 ---------- */
-  const mascots = () => document.querySelectorAll('.mascot');
-  let moodTimer = null;
-  function mood(m, ms = 1800) {
-    if (window.Astro) window.Astro.mood(m, ms); // 3D 小 G 的表情和动作
-    clearTimeout(moodTimer);
-    mascots().forEach(el => { el.dataset.mood = m; });
-    if (m !== 'idle' && ms) moodTimer = setTimeout(() => mascots().forEach(el => { el.dataset.mood = 'idle'; }), ms);
-  }
-  setInterval(() => { if (mode === 'off') return; mascots().forEach(el => { el.classList.add('blink'); setTimeout(() => el.classList.remove('blink'), 160); }); }, 3800);
-  addEventListener('pointermove', e => {
-    if (mode === 'off') return;
-    mascots().forEach(el => {
-      const r = el.getBoundingClientRect(); if (!r.width) return;
-      const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2), d = Math.hypot(dx, dy) || 1;
-      const k = Math.min(1, d / 300);
-      el.style.setProperty('--lx', (dx / d * 2.2 * k).toFixed(2) + 'px');
-      el.style.setProperty('--ly', (dy / d * 1.8 * k).toFixed(2) + 'px');
-    });
-  }, { passive: true });
+  /* ---------- 小 G 的表情：交给 3D 小 G（astro.js）。旧版 SVG 小 G 已经没有了 ---------- */
+  function mood(m, ms = 1800) { if (window.Astro) window.Astro.mood(m, ms); }
 
   function setMode(m) {
     mode = m; root.dataset.fx = m;

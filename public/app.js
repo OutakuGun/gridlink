@@ -18,7 +18,7 @@
   const S = {
     hosts: [], byName: {}, settings: null, status: {}, launched: false, dataDir: '', cfgError: '',
     sessions: [], active: null, selected: store.get('selected', null),
-    metrics: {}, traffic: {}, thru: Array(40).fill(0),
+    metrics: {}, traffic: {},
     broadcast: false, font: store.get('font', 13), filterTxt: '', filterSt: 'all',
     connected: false, probing: false, asks: [], lastProbe: null,
   };
@@ -91,10 +91,10 @@
       case 'askCancel': { const i = S.asks.findIndex(a => a.qid === m.qid); if (i === 0) { S.asks.shift(); closeDlg(); showAsk(); } else if (i > 0) S.asks.splice(i, 1); break; }
       case 'metrics': onMetrics(m); break;
       case 'traffic': {
-        let tot = 0; const per = {};
-        for (const x of m.list) { const s = bySid(x.sid); if (s) { s.rx = x.rx; s.tx = x.tx; } tot += x.rx + x.tx; per[x.name] = (per[x.name] || 0) + x.rx + x.tx; }
-        S.traffic = per; S.thru.push(tot); S.thru.shift();
-        updateKpis(); updateGlobe();
+        const per = {};
+        for (const x of m.list) { const s = bySid(x.sid); if (s) { s.rx = x.rx; s.tx = x.tx; } per[x.name] = (per[x.name] || 0) + x.rx + x.tx; }
+        S.traffic = per;
+        updateGlobe(); // 只影响地球上飞线的数据包，顶部数字不用每秒重算
         break;
       }
       case 'audit': addAudit(m.ev, true); break;
@@ -868,12 +868,6 @@
     const chip = $('mapChip'), hd = mapsOn && navigator.onLine;
     chip.title = hd ? '高清地图 · 在线' : mapsOn ? '离线底图（没联网）' : '离线底图';
     chip.classList.toggle('on', hd);
-    const live = S.sessions.filter(s => s.state === 'connected').length;
-    const ok = S.hosts.filter(h => ['ok', 'live'].includes(hostState(h.name))).length;
-    const down = S.hosts.filter(h => hostState(h.name) === 'down').length;
-    const rtts = S.hosts.map(h => S.status[h.name]).filter(s => s && s.rtt).map(s => s.rtt);
-    $('meshStats').innerHTML = `<div><b>${live}</b>加密会话</div><div><b>${ok}/${S.hosts.length}</b>可达</div>` +
-      `<div><b>${rtts.length ? Math.round(rtts.reduce((a, b) => a + b, 0) / rtts.length) + ' ms' : '—'}</b>平均延迟</div><div class="rb"><b>${down}</b>不通</div>`;
   }
   $('spinBtn').onclick = () => { if (globe) $('spinBtn').setAttribute('aria-pressed', String(!globe.toggleSpin())); };
   $('spinBtn').setAttribute('aria-pressed', String(RM)); // 默认自转（看全貌、没操作时才转）
@@ -884,31 +878,12 @@
     setNum('kOnline', `${ok}/${S.hosts.length}`);
     setNum('kSess', S.sessions.filter(s => s.state === 'connected').length);
     setNum('kDown', S.hosts.filter(h => hostState(h.name) === 'down').length);
-    $('kThruV').textContent = '流量 ' + fmtBytes(S.thru[S.thru.length - 1]);
-    spark($('kThru'), S.thru, '#5cf2ff', 0);
   }
   function setNum(id, v) {
     const el = $(id); if (el.textContent === String(v)) return;
     el.textContent = v; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
   }
-  function renderTicker() {
-    const tot = S.thru[S.thru.length - 1];
-    const trusted = S.hosts.filter(h => h.fp).length;
-    const live = S.sessions.filter(s => s.state === 'connected');
-    const items = [
-      `会话流量 <b>${fmtBytes(tot)}</b>`,
-      `已连接 <em>${live.length}</em>${live.length ? ' · ' + live.map(s => esc(s.name)).join(' / ') : ''}`,
-      `已信任主机指纹 <b>${trusted}/${S.hosts.length}</b>`,
-      `不通 <s>${S.hosts.filter(h => hostState(h.name) === 'down').length}</s>`,
-      `最近检测 <b>${S.lastProbe ? hms(S.lastProbe) : '—'}</b>`,
-      `广播 ${S.broadcast ? '<s>开启</s>' : '<b>关闭</b>'}`,
-      `密码和口令只在本机内存中使用 · 审计日志不记录输入内容`,
-      `数据目录 <b>${esc(S.dataDir)}</b>`,
-    ].map(x => `<span>${x}</span>`).join('');
-    $('track').innerHTML = items + items;
-  }
   setInterval(() => { $('clock').textContent = hms(new Date()); updateTimer(); }, 1000);
-  setInterval(renderTicker, 5000);
 
   /* ================= 审计流 ================= */
   const TAG = { conn: 'CONN', fail: 'FAIL', key: 'KEY', cfg: 'CFG', cast: 'CAST', net: 'NET', file: 'FILE' };
@@ -1360,13 +1335,12 @@
   document.addEventListener('selectstart', e => { if (!editable(e.target) && !selectableZone(e.target)) e.preventDefault(); });
   document.addEventListener('dragstart', e => { if (!editable(e.target)) e.preventDefault(); });
   document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && !editable(e.target) && !selectableZone(e.target)) e.preventDefault(); });
-  document.querySelectorAll('.mascot.big').forEach(m => { m.innerHTML = document.querySelector('.top .mascot').innerHTML; });
 
   window.addEventListener('beforeunload', e => {
     if (S.sessions.some(s => s.state === 'connected')) { e.preventDefault(); e.returnValue = ''; }
   });
 
-  function renderAll() { renderHosts(); renderIntel(); renderTabs(); updateKpis(); updateGlobe(); renderTicker(); }
+  function renderAll() { renderHosts(); renderIntel(); renderTabs(); updateKpis(); updateGlobe(); }
   renderTabs();
   connectWs();
 

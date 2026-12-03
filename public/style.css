@@ -54,41 +54,12 @@ button:disabled{opacity:.45;cursor:not-allowed}
 /* ---------- 宇宙：星空画布 + 缓慢流动的星云 ---------- */
 #fxbg{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
 #fxfg{position:fixed;inset:0;width:100%;height:100%;z-index:50;pointer-events:none}
-.aurora{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
-.aurora i{position:absolute;width:70vmax;height:70vmax;border-radius:50%;opacity:.55;mix-blend-mode:screen;animation:drift 46s ease-in-out infinite alternate}
-.aurora i:nth-child(1){left:-22vmax;top:-30vmax;background:radial-gradient(closest-side,rgba(24,70,160,.2),transparent)}
-.aurora i:nth-child(2){right:-26vmax;top:-12vmax;background:radial-gradient(closest-side,rgba(0,120,150,.12),transparent);animation-duration:58s;animation-delay:-14s}
-.aurora i:nth-child(3){left:18vmax;bottom:-38vmax;background:radial-gradient(closest-side,rgba(30,90,200,.14),transparent);animation-duration:70s;animation-delay:-28s}
-@keyframes drift{0%{transform:translate(0,0) scale(1)}50%{transform:translate(7vmax,4vmax) scale(1.14)}100%{transform:translate(-5vmax,8vmax) scale(.94)}}
 
 .app{position:relative;z-index:1;height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:6px;padding:14px 20px 0}
 
 /* ---------- 顶栏：直接浮在星空上 ---------- */
 .top{display:flex;align-items:center;gap:26px;flex-wrap:wrap;min-width:0}
 .brand{display:flex;align-items:center;gap:10px}
-.mascot{width:44px;height:44px;flex:none;overflow:visible;filter:drop-shadow(0 0 14px rgba(127,166,255,.55));animation:bob 3.4s ease-in-out infinite}
-@keyframes bob{50%{transform:translateY(-3px) rotate(-2deg)}}
-.mascot .m-eyes{transform:translate(var(--lx,0),var(--ly,0));transition:transform .12s}
-.mascot .m-eye{transform-box:fill-box;transform-origin:center;transition:transform .12s}
-.mascot.blink .m-eye{transform:scaleY(.12)}
-.mascot .m-happy,.mascot .m-sad,.mascot .m-heart{opacity:0;transition:opacity .2s}
-.mascot .m-heart{transform-box:fill-box;transform-origin:center bottom}
-.mascot .m-ant{transform-box:fill-box;transform-origin:center;animation:antglow 2.4s ease-in-out infinite}
-@keyframes antglow{50%{opacity:.55}}
-.mascot .m-all{transform-box:fill-box;transform-origin:center bottom}
-.mascot[data-mood="happy"] .m-eyes,.mascot[data-mood="love"] .m-eyes{opacity:0}
-.mascot[data-mood="happy"] .m-happy,.mascot[data-mood="love"] .m-happy{opacity:1}
-.mascot[data-mood="happy"] .m-all{animation:hop .5s var(--spring) 2}
-.mascot[data-mood="love"] .m-heart{opacity:1;animation:heartpop .9s var(--spring)}
-.mascot[data-mood="sad"] .m-eyes{opacity:0}
-.mascot[data-mood="sad"] .m-sad{opacity:1}
-.mascot[data-mood="sad"] .m-all{animation:shake .45s 2}
-.mascot[data-mood="think"] .m-ant{animation:think .5s ease-in-out infinite alternate}
-.mascot[data-mood="think"] .m-eyes{transform:translate(1.5px,-2px)}
-@keyframes hop{40%{transform:translateY(-6px) scale(1.04,.96)}}
-@keyframes shake{25%{transform:translateX(-3px) rotate(-4deg)}75%{transform:translateX(3px) rotate(4deg)}}
-@keyframes heartpop{0%{transform:scale(0)}60%{transform:scale(1.3)}100%{transform:scale(1)}}
-@keyframes think{to{opacity:.3;transform:scale(1.25)}}
 .logo{position:relative;display:inline-block;font-family:var(--f-display);font-weight:700;font-size:24px;letter-spacing:.08em;line-height:1.05;
   background:var(--grad);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:flowgrad 8s linear infinite;filter:drop-shadow(0 0 12px rgba(92,242,255,.35))}
 @keyframes flowgrad{to{background-position:200% 0}}
@@ -260,28 +231,12 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .splitter i{position:absolute;left:50%;top:50%;width:40px;height:4px;margin:-2px 0 0 -20px;border-radius:99px;background:rgba(160,195,230,.25);opacity:0;transition:all .25s var(--spring)}
 .splitter:hover i,.splitter:focus-visible i,.splitter.drag i{opacity:1;width:80px;margin-left:-40px;background:var(--grad);box-shadow:0 0 14px rgba(92,242,255,.8)}
 
-/* 地图上的信息：只有发光的字 */
-.ov{position:absolute;z-index:4;pointer-events:none;color:var(--fg)}
-.ov button,.ov .mapchip{pointer-events:auto}
-.tl{top:6px;left:4px}
-.tl h2{margin:0;font-family:var(--f-display);font-size:16px;font-weight:600;letter-spacing:.1em;color:#fff;text-shadow:0 0 18px rgba(92,242,255,.6),0 1px 3px rgba(0,0,0,.9)}
-.tl .en{display:block;margin-top:3px;font-size:9.5px;letter-spacing:.22em;color:var(--muted);text-shadow:0 1px 3px rgba(0,0,0,.9)}
-.tr{top:6px;right:4px;display:flex;gap:24px;text-align:right;text-shadow:0 1px 4px rgba(0,0,0,.9)}
-.tr div{font-size:9.5px;font-weight:700;letter-spacing:.16em;color:var(--muted)}
-.tr b{display:block;margin-bottom:1px;font-family:var(--f-display);font-size:21px;font-weight:600;color:#fff;text-shadow:0 0 18px rgba(127,166,255,.8),0 1px 4px rgba(0,0,0,.9);font-variant-numeric:tabular-nums}
-.tr .rb b{color:var(--coral)}
-.bl{bottom:2px;left:4px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:11px;font-weight:700;color:var(--fg-2);text-shadow:0 1px 4px rgba(0,0,0,.95)}
-.bl span{display:flex;align-items:center;gap:6px}
-.lg{width:8px;height:8px;border-radius:50%;display:inline-block}
-.lg.live{background:#2ee6b6;box-shadow:0 0 8px #2ee6b6}.lg.ok{background:#5cf2ff;box-shadow:0 0 8px #5cf2ff}.lg.down{background:#ff4d6a;box-shadow:0 0 8px #ff4d6a}.lg.unk{border:1.5px solid #7fa6ff}
 .mapchip{padding:3px 10px;border-radius:99px;font-weight:800;font-size:10.5px;letter-spacing:.04em;background:rgba(3,7,14,.55);color:var(--fg-2);text-shadow:none}
 .mapchip.on{background:linear-gradient(120deg,rgba(46,230,182,.9),rgba(92,242,255,.9));color:#04201a;box-shadow:0 0 16px -2px rgba(46,230,182,.7)}
-.br{bottom:0;right:4px;display:flex;align-items:center;gap:8px}
 .mctl{display:flex;gap:2px;padding:3px;border-radius:99px;background:rgba(3,7,14,.5);backdrop-filter:blur(8px)}
 .mctl button{width:30px;height:30px;border:none;border-radius:50%;background:transparent;color:var(--fg-2);font-size:15px;font-weight:800;line-height:1;transition:background .2s,transform .2s var(--spring),color .2s,box-shadow .2s}
 .mctl button:hover{background:var(--grad);color:#00141c;transform:scale(1.12);box-shadow:0 0 16px rgba(92,242,255,.8)}
 .mctl button[aria-pressed="true"]{color:var(--dim)}
-.ov .btn{background:rgba(3,7,14,.5);backdrop-filter:blur(8px)}
 
 /* ---------- 终端：浮在地球和星空上 ---------- */
 .term{position:relative;z-index:2;display:flex;flex-direction:column;min-height:0;min-width:0}
@@ -323,8 +278,6 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 /* 终端文字只留一层很细的投影（以前叠 4 层黑色光晕，字边被抹糊）；彩色字的霓虹光、选中高亮见文件末尾“终端文字：清晰 + 霓虹” */
 .pane .xterm-rows{text-shadow:0 0 1.5px rgba(1,4,10,.95),0 1px 2px rgba(1,4,10,.8)}
 .empty{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto}
-.empty-in{max-width:520px;text-align:center;color:var(--fg-2);font-size:13px;line-height:1.8;text-shadow:0 1px 6px rgba(0,0,0,.95)}
-.mascot.big{width:96px;height:96px;margin:0 auto 6px;display:block}
 .hello{display:inline-block;font-family:var(--f-display);font-size:22px;font-weight:600;margin-bottom:10px;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;text-shadow:none}
 .empty ol{display:block;width:fit-content;margin:0 auto 12px;padding-left:22px;text-align:left;color:var(--fg)}
 .empty b{color:var(--cyan)}
@@ -388,11 +341,6 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .ev p{margin:0;font-size:11.5px;color:var(--fg-2);word-break:break-word;line-height:1.5}
 
 /* ---------- 底部数据带：星空里滚动的字 ---------- */
-.bot{height:28px;display:flex;align-items:center;overflow:hidden;margin:0 -20px}
-.ticker{overflow:hidden;width:100%;-webkit-mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent);mask-image:linear-gradient(90deg,transparent,#000 8%,#000 92%,transparent)}
-.track{display:flex;gap:34px;width:max-content;animation:tick 80s linear infinite;font-size:10.5px;font-weight:600;letter-spacing:.04em;color:var(--dim);white-space:nowrap}
-.track b{color:var(--cyan);font-weight:800}.track em{font-style:normal;font-weight:800;color:var(--mint)}.track s{text-decoration:none;font-weight:800;color:var(--coral)}
-@keyframes tick{to{transform:translateX(-50%)}}
 
 /* ---------- 弹窗：深空玻璃，没有描边 ---------- */
 .modal-back{position:fixed;inset:0;z-index:20;display:flex;align-items:flex-start;justify-content:center;padding:6vh 16px 24px;overflow:auto;background:rgba(2,1,10,.55);backdrop-filter:blur(10px)}
@@ -462,9 +410,7 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 
 /* ---------- 特效档位 ---------- */
 [data-fx="lite"] .logo{animation:none}
-[data-fx="lite"] .aurora i{animation-duration:140s}
 [data-fx="off"] *,[data-fx="off"] *::before,[data-fx="off"] *::after{animation:none!important;transition:none!important}
-[data-fx="off"] .aurora{display:none}
 
 /* ---------- 窄屏 ---------- */
 @media (max-width:1180px){
@@ -497,14 +443,13 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 /* 地球在最底层铺满整个屏幕，所有信息都浮在它上面；空白处的鼠标操作直接交给地球 */
 #globe{position:fixed;inset:0;z-index:0;-webkit-mask-image:none;mask-image:none}
 .app,.grid,.center,.netmap,.panel,.top{pointer-events:none}
-.top>*,.panel>*,.term,.splitter,.ov button,.ov .mapchip,.bot,.credits{pointer-events:auto}
+.top>*,.panel>*,.term,.splitter,.credits{pointer-events:auto}
 .panel::before{display:none}
 /* 文字靠描边阴影和宇宙融在一起，不再垫任何底色 */
 .app{text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 10px rgba(0,0,0,.65)}
 .btn.pri,.seg button[aria-checked="true"],.chip[aria-pressed="true"],.tab.on,.pill,.ssh-on,.btn[aria-pressed="true"]{text-shadow:none}
 .mark{width:38px;height:38px;flex:none;filter:drop-shadow(0 0 10px rgba(92,242,255,.55))}
 /* 地图按钮：一条竖着的细栏，贴在右边 */
-.ov.br{top:50%;bottom:auto;right:0;transform:translateY(-50%);flex-direction:column}
 .mctl{flex-direction:column;gap:2px;padding:5px 4px}
 .mctl button{width:30px;height:30px;font-size:14px}
 .mctl #maxBtn[aria-pressed="true"]{color:var(--cyan)}
@@ -534,15 +479,14 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 /* 地球画布单独恢复接收鼠标（外层容器为了让空白处可以穿透，设成了不接收） */
 #globe{pointer-events:auto}
 /* 动态模糊、滤色混合、移动中的投影都很耗性能：地球每动一帧都要重算，全部去掉 */
-.aurora{display:none}
-.tab,.tbar,.mctl,.ov .btn,.say,.toast{backdrop-filter:none!important}
-.tab,.tbar,.mctl,.ov .btn{background:rgba(3,7,14,.74)}
+.tab,.tbar,.mctl,.say,.toast{backdrop-filter:none!important}
+.tab,.tbar,.mctl{background:rgba(3,7,14,.74)}
 .logo{animation:none;filter:none}
 /* 小 G 不挡任何点击：点击会直接落到下面的按钮上 */
 #astro{pointer-events:none;filter:none;cursor:default}
 
 /* ================= 清爽：不必要的信息都不显示 ================= */
-.bot,.sub,.en,.chips,.hfoot,.k-thru,.blk.sec,.live{display:none!important}
+.sub,.en,.chips,.hfoot,.blk.sec,.live{display:none!important}
 .app{grid-template-rows:auto minmax(0,1fr);padding-bottom:14px}
 .audit .ev:nth-child(n+7){display:none}        /* 审计流只留最近 6 条 */
 .ph{padding:4px 4px 8px}
@@ -733,3 +677,19 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 @media (max-width:1180px){.side,.side:hover{transform:none;-webkit-mask-image:none;mask-image:none}}
 .side .acts{gap:5px;padding:12px 4px;flex-wrap:nowrap}
 .side .acts .btn{--h:26px;padding:0 10px;font-size:11px;white-space:nowrap;flex:none}
+
+/* ================= 显示修正 ================= */
+/* Logo 是渐变镂空字：外层继承来的黑色文字阴影会从镂空的字里透出来，整个 Logo 发暗发脏 */
+.logo{text-shadow:none;filter:drop-shadow(0 0 10px rgba(92,242,255,.4))}
+/* 搜索框提示文字不折成两行，放不下时用省略号 */
+.search span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 地图按钮组里的在线状态小圆点和按钮对齐（以前偏到上面） */
+.top .mapchip{display:inline-block;align-self:center;flex:none}
+/* 笔记本等较窄的屏幕：顶栏中间一组占满剩余宽度，状态数字不折行 */
+.kpis{flex-wrap:nowrap}
+.kpi{white-space:nowrap}
+@media (max-width:1500px){.top{grid-template-columns:auto minmax(0,1fr) auto;gap:14px}.tmid{gap:12px}.kpis{gap:14px}}
+/* 列表放不下时底部淡出，提示还能往下滚（右栏的滚动条已隐藏）；留出同样高的底边，内容全部放得下时不会被淡掉 */
+.side .hlist,.side .intel-top{padding-bottom:16px;-webkit-mask-image:linear-gradient(180deg,#000 calc(100% - 16px),transparent);mask-image:linear-gradient(180deg,#000 calc(100% - 16px),transparent)}
+/* 矮屏（笔记本 768 高）：审计流让给主机情报，不然两块挤在一起互相压住 */
+@media (max-height:820px){.side .a-h,.side .audit{display:none}}

@@ -300,7 +300,9 @@
         animation: false, timeline: false, baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
         navigationHelpButton: false, fullscreenButton: false, infoBox: false, selectionIndicator: false, vrButton: false,
         creditContainer: credits, requestRenderMode: true,
-        useBrowserRecommendedResolution: false, // 按屏幕真实像素渲染：Windows 开了 125% / 150% 缩放时不再被拉糊 maximumRenderTimeChange: 30, targetFrameRate: 30, msaaSamples: 2,
+        useBrowserRecommendedResolution: false, // 按屏幕真实像素渲染：Windows 开了 125% / 150% 缩放时不再被拉糊
+        // 省电三件套（以前和上一行的注释写在同一行，被注释掉了：地球每一帧都在重画、不限帧率、4 倍抗锯齿，显卡一直满载）
+        maximumRenderTimeChange: 30, targetFrameRate: 30, msaaSamples: 2,
         contextOptions: { webgl: { alpha: true, powerPreference: 'high-performance' } }, // 透明：和终端共用同一片星空
       });
     } catch (e) {
@@ -613,7 +615,11 @@
     // 有数据包在流动时才持续重绘（按需渲染模式下，动画要主动请求重绘）
     let liveArcs = 0;
     let orbit = null; // 宣传演示：绕着某个点慢慢转
-    (function tick() { requestAnimationFrame(tick); if ((liveArcs || orbit) && !document.hidden) scene.requestRender(); })();
+    // 窗口在前台时才做持续动画（飞线数据包、自转）；切到别的程序、最小化时地球完全停下来，不占显卡
+    const winActive = () => !document.hidden && document.hasFocus();
+    const spinDue = () => spin && performance.now() - idleAt >= 4000 && camera.positionCartographic.height >= 5e6;
+    (function tick() { requestAnimationFrame(tick); if ((orbit || ((liveArcs || spinDue()) && winActive()))) scene.requestRender(); })();
+    addEventListener('focus', () => scene.requestRender());
     const h = new C.ScreenSpaceEventHandler(scene.canvas);
     const touch = () => { idleAt = performance.now(); userMoved = true; };
     ['pointerdown', 'wheel', 'touchstart'].forEach(ev => scene.canvas.addEventListener(ev, touch, { passive: true }));
@@ -728,10 +734,13 @@
       L.lights.nightAlpha = 0.45 + 0.55 * t;
     });
 
-    scene.preUpdate.addEventListener((s, time) => {
-      if (!spin || performance.now() - idleAt < 4000) return;
-      if (camera.positionCartographic.height < 5e6) return;
-      camera.rotate(C.Cartesian3.UNIT_Z, -0.0009);
+    // 自转按时间算（每秒约 3°），帧率高低都一样快；窗口不在前台时不转
+    let spinT = 0;
+    scene.preUpdate.addEventListener(() => {
+      const now = performance.now(), dt = spinT ? Math.min(0.1, (now - spinT) / 1000) : 0;
+      spinT = now;
+      if (!spinDue() || !winActive()) return;
+      camera.rotate(C.Cartesian3.UNIT_Z, -0.054 * dt);
     });
 
     api.focus = function (name) {
