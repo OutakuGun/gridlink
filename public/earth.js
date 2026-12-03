@@ -615,11 +615,12 @@
     // 有数据包在流动时才持续重绘（按需渲染模式下，动画要主动请求重绘）
     let liveArcs = 0;
     let orbit = null; // 宣传演示：绕着某个点慢慢转
-    // 窗口在前台时才做持续动画（飞线数据包、自转）；切到别的程序、最小化时地球完全停下来，不占显卡
-    const winActive = () => !document.hidden && document.hasFocus();
+    // 窗口看得见就做持续动画（飞线数据包、自转），在别的程序里干活时地球照样转；
+    // 最小化、切走标签页、被别的窗口完全盖住（浏览器会把页面标成 hidden）时才停下来，不占显卡
+    const winActive = () => !document.hidden;
     const spinDue = () => spin && performance.now() - idleAt >= 4000 && camera.positionCartographic.height >= 5e6;
     (function tick() { requestAnimationFrame(tick); if ((orbit || ((liveArcs || spinDue()) && winActive()))) scene.requestRender(); })();
-    addEventListener('focus', () => scene.requestRender());
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) scene.requestRender(); });
     const h = new C.ScreenSpaceEventHandler(scene.canvas);
     const touch = () => { idleAt = performance.now(); userMoved = true; };
     ['pointerdown', 'wheel', 'touchstart'].forEach(ev => scene.canvas.addEventListener(ev, touch, { passive: true }));

@@ -265,7 +265,7 @@
   const ease = (a, b, k) => a + (b - a) * k;
   function frame(now) {
     requestAnimationFrame(frame);
-    if (document.hidden || !document.hasFocus()) { last = now; return; } // 窗口不在前台时小 G 停在原地，不占显卡
+    if (document.hidden) { last = now; return; } // 窗口看不见（最小化 / 被完全盖住 / 切走标签页）时小 G 停在原地，不占显卡
     if (now - lastDraw < 41) return;
     const dt = Math.min(0.1, (now - last) / 1000); last = now; lastDraw = now;
     const flying = !RM && fxMode() !== 'off';

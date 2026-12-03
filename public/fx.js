@@ -48,7 +48,7 @@
   }
   function bgLoop(t) {
     requestAnimationFrame(bgLoop);
-    if (mode === 'off' || document.hidden || !document.hasFocus()) return; // 窗口不在前台时星空停住（画面保留），不占资源
+    if (mode === 'off' || document.hidden) return; // 窗口看不见时星空停住（画面保留），不占资源
     if (t - bgLast < (mode === 'lite' ? 160 : 80)) return; // 星空每秒 12 帧就够了
     const dt = Math.min(200, t - (bgLast || t)); bgLast = t;
     if (mode === 'full' && !meteor && Math.random() < 0.005) meteor = { x: W * (0.3 + Math.random() * 0.7), y: Math.random() * H * 0.45, dx: -(300 + Math.random() * 260), dy: 130 + Math.random() * 110, t0: t };
