@@ -64,6 +64,16 @@ function get(p, headers = {}) {
     ok('地名数据（城市 / 省州 / 山峰 / 海域）', await (async () => { const r = await get('/earth/places.json'); if (r.status !== 200) return false; const p = JSON.parse(r.body); return p.c.length > 5000 && p.a.length > 3000 && p.p.some(x => x[0] === '珠穆朗玛峰') && p.c.some(x => x[0] === '东京'); })());
     ok('3D 小 G（three.js + astro.js）', (await get('/vendor/three/three.min.js')).status === 200 && (await get('/astro.js')).body.includes('window.Astro'));
     ok('宣传演示脚本（promo.js 可访问，app.js 只在 ?promo=1 时加载）', (await get('/promo.js')).body.includes('window.GLP') && (await get('/app.js')).body.includes('promo=1'));
+    ok('目录列表着色（ls -l：列上色、文字不变、分段拼接、非列表行不动）', (() => {
+      const L = require(path.join(ROOT, 'public', 'lscolor.js'));
+      const strip = s => s.replace(/\x1b\[[0-9;]*m/g, '');
+      const lines = ['total 48', '-rw-rw-r-- 1 bruce bruce 9186 Dec  3 08:43 README.md', 'drwxr-xr-x 2 root root 4096 12月  3 08:43 \x1b[01;34mlib\x1b[0m', '-rwxr-xr-x. 1 www adm 15K 2024-12-03 08:43 deploy'];
+      const allColored = lines.every(l => { const c = L.colorLine(l, 'bruce'); return c !== l && strip(c) === strip(l); });
+      const untouched = ['bruce@h:~$ ll', 'hello -rw', ''].every(l => L.colorLine(l, 'bruce') === l);
+      const st = { pend: '' };
+      const out = L.feed(st, '-rw-r--r-- 1 bruce br', 'bruce') + L.feed(st, 'uce 450 Dec  1 20:30 a.yaml\r\n$ ', 'bruce');
+      return allColored && untouched && strip(out) === '-rw-r--r-- 1 bruce bruce 450 Dec  1 20:30 a.yaml\r\n$ ' && out.includes('38;2;125;255;208') && !st.pend;
+    })() && (await get('/lscolor.js')).status === 200);
     ok('three 目录不能穿越', [403, 404].includes((await get('/vendor/three/..%2f..%2fconfig.json')).status));
     ok('地球引擎目录不能穿越', [403, 404].includes((await get('/vendor/cesium/..%2f..%2fconfig.json')).status));
     const geoMod = require(path.join(ROOT, 'lib', 'geo.js'));

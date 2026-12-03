@@ -74,7 +74,7 @@
       }
       case 'status': S.status[m.name] = m.s; S.lastProbe = new Date(); renderHosts(); renderIntel(); updateGlobe(); updateKpis(); break;
       case 'probing': S.probing = m.on; $('probeBtn').textContent = m.on ? '检测中…' : '检测连通性'; $('probeBtn').disabled = m.on; break;
-      case 'out': { const s = bySid(m.sid); if (s) { s.term.write(m.d); s.recv = (s.recv || 0) + m.d.length; if (s !== S.active && !s.unread) { s.unread = true; renderTabs(); } } break; }
+      case 'out': { const s = bySid(m.sid); if (s) { writeOut(s, m.d); s.recv = (s.recv || 0) + m.d.length; if (s !== S.active && !s.unread) { s.unread = true; renderTabs(); } } break; }
       case 'state': { const s = bySid(m.sid); if (s) setState(s, m.state, m.msg, m); break; }
       case 'detached': { // 后台保留着、没有页面的会话：这个页面不认识的（刷新过 / 重新打开）新开标签接回来
         const mine = new Set(S.sessions.map(s => s.key).filter(Boolean));
@@ -108,6 +108,18 @@
 
   /* ================= 状态计算 ================= */
   const bySid = sid => S.sessions.find(s => s.sid === sid);
+
+  // 写入终端前给 ll / ls -l 的目录列表分色（lscolor.js）；vim、htop 等全屏程序（备用屏幕）不处理。命令面板可以关掉
+  const LSC = { on: store.get('lsColor', true) };
+  function writeOut(s, d) {
+    const st = s.lsSt || (s.lsSt = { pend: '' });
+    clearTimeout(s.lsT);
+    const L = window.LsColor;
+    if (!LSC.on || !L || s.term.buffer.active.type === 'alternate') { s.term.write(st.pend + d); st.pend = ''; return; }
+    const user = (S.byName[s.name] || {}).user || '';
+    s.term.write(L.feed(st, d, user));
+    if (st.pend) s.lsT = setTimeout(() => { if (st.pend) s.term.write(L.flush(st, user)); }, 40); // 半行最多等 40ms
+  }
   function hostState(name) {
     if (S.sessions.some(s => s.name === name && s.state === 'connected')) return 'live';
     if (S.sessions.some(s => s.name === name && s.state === 'connecting')) return 'connecting';
@@ -1215,6 +1227,7 @@
       { label: '检测所有服务器的连通性', hint: '检测', run: () => wsSend({ t: 'probe' }) },
       { label: S.broadcast ? '关闭广播输入' : '开启广播输入', hint: '广播 broadcast', run: () => setBroadcast(!S.broadcast) },
       { label: S.active && S.active.state === 'connected' ? `上传文件到 ${S.active.name}` : '上传文件到服务器', hint: '上传 upload sftp', run: () => openUpload() },
+      { label: LSC.on ? '关闭目录列表着色（ls -l）' : '开启目录列表着色（ls -l）', hint: '着色 color ll', run: () => { LSC.on = !LSC.on; store.set('lsColor', LSC.on); toast(LSC.on ? '已开启：ll / ls -l 的权限、归属者、大小、文件名分色显示' : '已关闭目录列表着色'); } },
       { label: '清空当前终端屏幕', hint: 'clear', run: () => S.active && S.active.term.clear() },
       { label: '终端最大化 / 还原', hint: '布局', run: toggleMax },
       { label: '字体放大', hint: 'A+', run: () => setFont(S.font + 1) },
