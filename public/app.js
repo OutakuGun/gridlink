@@ -243,13 +243,13 @@
         <div class="met"><span class="ml">内存</span><b id="mv-mem">${d.mem != null ? Math.round(d.mem) + '%' : '—'}</b><canvas data-k="mem"></canvas></div>
         <div class="met"><span class="ml">入站</span><b id="mv-rx">${d.rx != null ? d.rx.toFixed(1) + ' Mb/s' : '…'}</b><canvas data-k="rx"></canvas></div>
         <div class="met"><span class="ml">出站</span><b id="mv-tx">${d.tx != null ? d.tx.toFixed(1) + ' Mb/s' : '…'}</b><canvas data-k="tx"></canvas></div>
-      </div><div class="metx" id="metx">${metaLine(d)}</div>`;
+      </div><div class="mdisk" id="mdisk">${diskHtml(d)}</div><div class="metx" id="metx">${metaLine(d)}</div>`;
     } else if (mt && mt.unsupported && live) {
       metHtml = '<p class="nomet">这台服务器读不到实时指标（不是 Linux，或不允许执行命令）。终端照常可用。</p>';
     } else if (metricsOff) {
       metHtml = '<p class="nomet">实时指标已在设置里关闭。</p>';
     } else {
-      metHtml = `<p class="nomet">${live ? '正在读取实时指标…' : '连接后自动显示 CPU、内存和网络流量（只读取 /proc，不安装任何东西）。'}</p>`;
+      metHtml = `<p class="nomet">${live ? '正在读取实时指标…' : '连接后自动显示 CPU、内存、网络流量和磁盘占用（只读取 /proc 和 df，不安装任何东西）。'}</p>`;
     }
     // 链路
     const names = chainNames(h);
@@ -298,6 +298,26 @@
     const place = g.place || (g.src === 'private' ? '内网地址，先放在你附近' : g.src === 'pending' ? '正在按 IP 查询位置…' : g.src === 'error' ? (g.error || '查询失败') : g.src === 'off' ? 'IP 定位已关闭，可在编辑里填城市' : '位置未知');
     return `<div class="geo"><i class="${cls}">${lbl}</i>${esc(place)}${g.ip ? ` <small class="selectable">${esc(g.ip)}</small>` : ''}${g.org ? ` <small>${esc(g.org)}</small>` : ''}</div>`;
   }
+  // 磁盘：每个挂载点一根占用条，75% 变黄、90% 变红；标题行带实时读写速度
+  const gib = v => v >= 1024 ? (v / 1024).toFixed(1) + ' TiB' : v >= 100 ? Math.round(v) + ' GiB' : v.toFixed(1) + ' GiB';
+  const mbs = v => (v >= 100 ? Math.round(v) : v.toFixed(1)) + ' MB/s';
+  function diskHtml(d) {
+    if (!d.disks || !d.disks.length) return '';
+    const io = d.dr != null ? `<span class="dio">读 <b>${mbs(d.dr)}</b><i></i>写 <b>${mbs(d.dw)}</b></span>` : '';
+    return `<div class="dhd"><span class="ml">磁盘</span>${io}</div>` + d.disks.map(x => {
+      const lv = x.pct >= 90 ? ' hot' : x.pct >= 75 ? ' warn' : '';
+      return `<div class="drow${lv}" title="${esc(x.fs)} 挂载在 ${esc(x.mount)}：已用 ${gib(x.usedGiB)}，共 ${gib(x.sizeGiB)}，剩余 ${gib(Math.max(0, x.sizeGiB - x.usedGiB))}"><span class="dm">${esc(x.mount)}</span><span class="dbar"><i style="width:${Math.min(100, x.pct).toFixed(1)}%"></i></span><b>${Math.round(x.pct)}%</b><small>${gib(x.usedGiB)} / ${gib(x.sizeGiB)}</small></div>`;
+    }).join('');
+  }
+  // 磁盘快满（≥ 90%）：每台每次打开页面只提醒一次
+  const diskWarned = new Set();
+  function diskAlert(name, d) {
+    const full = (d.disks || []).filter(x => x.pct >= 90);
+    if (!full.length || diskWarned.has(name)) return;
+    diskWarned.add(name);
+    const txt = `${name} 磁盘快满了：${full.map(x => `${x.mount} ${Math.round(x.pct)}%`).join('、')}`;
+    toast(txt, true); astroSay(txt, 'sad', 6000);
+  }
   function metaLine(d) {
     const up = d.uptime ? `已运行 ${Math.floor(d.uptime / 86400)} 天 ${Math.floor(d.uptime % 86400 / 3600)} 小时` : '';
     return [d.load != null ? `负载 ${d.load.toFixed(2)}` : '', d.cores ? `${d.cores} 核` : '', d.memTotalGiB ? `内存 ${d.memTotalGiB.toFixed(1)} GiB` : '', up].filter(Boolean).join(' · ');
@@ -310,6 +330,7 @@
       cur.unsupported = false;
       const first = !cur.data;
       cur.data = m.m;
+      diskAlert(m.name, m.m);
       for (const k of ['cpu', 'mem', 'rx', 'tx']) if (m.m[k] != null) { cur[k].push(m.m[k]); cur[k].shift(); }
       if (m.name === S.selected) {
         if (first || !$('mv-cpu')) { renderIntel(); return; }
@@ -318,6 +339,7 @@
         $('mv-mem').textContent = d.mem != null ? Math.round(d.mem) + '%' : '—';
         $('mv-rx').textContent = d.rx != null ? d.rx.toFixed(1) + ' Mb/s' : '…';
         $('mv-tx').textContent = d.tx != null ? d.tx.toFixed(1) + ' Mb/s' : '…';
+        $('mdisk').innerHTML = diskHtml(d);
         $('metx').textContent = metaLine(d);
         drawIntelSparks();
       }

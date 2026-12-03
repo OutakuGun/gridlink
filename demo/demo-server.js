@@ -16,11 +16,12 @@ const C = { g: s => `\x1b[1;32m${s}\x1b[0m`, c: s => `\x1b[36m${s}\x1b[0m`, y: s
 const startedAt = Date.now();
 
 // 假 /proc：计数器持续增长，界面能算出变化的 CPU 和网速
-const proc = { user: 100000, sys: 30000, idle: 900000, rx: 5e9, tx: 2e9 };
+const proc = { user: 100000, sys: 30000, idle: 900000, rx: 5e9, tx: 2e9, rd: 4e7, wr: 9e7 };
 function fakeProc() {
   const busy = 20 + Math.random() * 45;
   proc.user += busy * 3; proc.sys += busy; proc.idle += (100 - busy) * 4;
   proc.rx += 2e6 + Math.random() * 6e6; proc.tx += 1e6 + Math.random() * 3e6;
+  proc.rd += Math.random() * 8000; proc.wr += 2000 + Math.random() * 12000; // 磁盘读写扇区数
   const up = (Date.now() - startedAt) / 1000 + 3600 * 24 * 12;
   return [
     `${(busy / 40).toFixed(2)} 0.71 0.66 2/311 4123`, '---',
@@ -31,7 +32,13 @@ function fakeProc() {
     '    lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0 0',
     `  eth0: ${Math.round(proc.rx)} 900 0 0 0 0 0 0 ${Math.round(proc.tx)} 700 0 0 0 0 0 0`, '---',
     '8', '---',
-    `${up.toFixed(2)} ${(up * 6).toFixed(2)}`,
+    `${up.toFixed(2)} ${(up * 6).toFixed(2)}`, '---',
+    `   8       0 sda 9000 10 ${Math.round(proc.rd)} 500 7000 20 ${Math.round(proc.wr)} 900 0 800 1400`, '---',
+    'Filesystem     1024-blocks     Used Available Capacity Mounted on',
+    '/dev/sda2        102626232 63912240  33454872      66% /',
+    'tmpfs              1631840     2104   1629736       1% /run',
+    '/dev/sda1           523248     6220    517028       2% /boot/efi',
+    '/dev/sdb1        515927296 474653112  15039668      97% /data',
   ].join('\n') + '\n';
 }
 

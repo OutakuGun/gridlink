@@ -308,6 +308,23 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .met b{font-family:var(--f-display);font-size:17px;font-weight:600;text-align:right;color:#fff;font-variant-numeric:tabular-nums}
 .met canvas{grid-column:1/-1;width:100%;height:30px;display:block;margin-top:4px}
 .metx{padding:8px 4px 0;font-size:11px;color:var(--muted)}
+/* 磁盘：挂载点 + 发光占用条（75% 黄、90% 红并呼吸） */
+.mdisk{padding:12px 4px 0;display:grid;gap:6px}
+.mdisk:empty{display:none}
+.dhd{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.dio{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dio b{font-family:var(--f-display);font-weight:600;color:var(--fg-2)}
+.dio i{display:inline-block;width:1px;height:8px;margin:0 7px;background:var(--line-2);vertical-align:-1px}
+.drow{display:grid;grid-template-columns:minmax(28px,64px) minmax(40px,1fr) 34px auto;align-items:center;gap:8px;font-size:11px}
+.dm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg-2);font-family:var(--f-mono,monospace)}
+.dbar{height:5px;border-radius:99px;background:rgba(120,170,220,.12);overflow:hidden}
+.dbar i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--mint),var(--cyan));box-shadow:0 0 8px rgba(92,242,255,.55);transition:width .6s}
+.drow b{font-family:var(--f-display);font-weight:600;text-align:right;color:#fff;font-variant-numeric:tabular-nums}
+.drow small{font-size:10px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.drow.warn .dbar i{background:linear-gradient(90deg,var(--amber),#ffb347);box-shadow:0 0 8px rgba(255,210,122,.6)}
+.drow.warn b{color:var(--amber)}
+.drow.hot .dbar i{background:linear-gradient(90deg,#ff7a59,var(--coral));box-shadow:0 0 10px rgba(255,77,106,.75);animation:blink 1.6s infinite}
+.drow.hot b{color:var(--coral)}
 .nomet{margin:0 4px;padding:6px 0;font-size:12px;color:var(--dim);line-height:1.6}
 .blk{padding:14px 4px 2px}
 .blk h3{margin:0 0 8px;font-family:var(--f-display);font-size:10.5px;font-weight:600;color:var(--violet);letter-spacing:.2em}

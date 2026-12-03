@@ -301,7 +301,7 @@ function startCollector(s) {
       s.client.exec(metrics.SCRIPT, (err, stream) => {
         if (err) return fail();
         let out = '';
-        stream.on('data', d => { out += d; if (out.length > 65536) stream.close(); });
+        stream.on('data', d => { out += d; if (out.length > 262144) stream.close(); });
         stream.stderr.on('data', () => {});
         stream.on('close', () => {
           const p = metrics.parse(out, prev);

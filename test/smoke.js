@@ -137,6 +137,14 @@ function get(p, headers = {}) {
     ok('终端交互（whoami）', /demo/.test(outText.replace(/\x1b\[[0-9;]*m/g, '').split('whoami').pop() || ''));
     const met = await waitFor(m => m.t === 'metrics' && m.name === 'demo' && m.m && m.m.cpu != null, 9000, 'metrics');
     ok('实时指标', met.m.cpu >= 0 && met.m.mem > 0 && met.m.rx >= 0);
+    ok('实时指标含磁盘（占用 + 读写速度，过滤 tmpfs / EFI，根目录在前）', Array.isArray(met.m.disks) && met.m.disks.map(x => x.mount).join(',') === '/,/data' && Math.round(met.m.disks[1].pct) === 97 && met.m.dr >= 0 && met.m.dw > 0, JSON.stringify(met.m.disks));
+    ok('磁盘解析（bind mount 去重、loop / snap / docker 排除、只算整块盘的读写）', (() => {
+      const M = require(path.join(ROOT, 'lib', 'metrics.js'));
+      const df = 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1000 600 400 60% /\n/dev/sdb1 1000 950 50 95% /data\n/dev/sdb1 1000 950 50 95% /srv/data\n/dev/loop3 50 50 0 100% /snap/core/1\noverlay 1000 10 990 1% /var/lib/docker/overlay2/x/merged\nrpool/home 2000 1000 1000 50% /home\n';
+      const d = M.parseDf(df).map(x => x.mount + ':' + Math.round(x.pct)).join(',');
+      const io = M.parseDiskstats('8 0 sda 1 0 100 0 1 0 300 0 0 0 0\n8 1 sda1 1 0 100 0 1 0 300 0 0 0 0\n7 0 loop0 1 0 9 0 1 0 9 0 0 0 0\n259 0 nvme0n1 1 0 10 0 1 0 30 0 0 0 0');
+      return d === '/:60,/data:95,/home:50' && io.rd === 110 && io.wr === 330 && M.parseDf('').length === 0 && M.parseDiskstats('') === null;
+    })());
     const tr = await waitFor(m => m.t === 'traffic', 3000, 'traffic');
     ok('流量统计', tr.list.some(x => x.sid === 'a'));
 

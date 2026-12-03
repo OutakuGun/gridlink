@@ -249,6 +249,8 @@ function fakeProc(st, h) {
   const busy = Math.max(3, Math.min(97, h.load + rnd(-14, 14)));
   st.user += busy * 3; st.sys += busy; st.idle += (100 - busy) * 4;
   st.rx += (2e6 + Math.random() * 6e6) * (h.load / 40); st.tx += (1e6 + Math.random() * 3e6) * (h.load / 40);
+  st.rd += Math.random() * 9000 * (h.load / 40); st.wr += (1500 + Math.random() * 14000) * (h.load / 40);
+  const root = Math.min(96, 30 + h.load * 0.55), data = Math.min(97, 20 + h.load * 0.8), K = 1024 * 1024; // 磁盘占用跟着负载走；K：GiB → KiB
   const up = (Date.now() - st.t0) / 1000 + 3600 * 24 * 37;
   return [
     `${(busy / 40).toFixed(2)} 0.71 0.66 2/311 4123`, '---',
@@ -259,12 +261,17 @@ function fakeProc(st, h) {
     '    lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0 0',
     `  eth0: ${Math.round(st.rx)} 900 0 0 0 0 0 0 ${Math.round(st.tx)} 700 0 0 0 0 0 0`, '---',
     '16', '---',
-    `${up.toFixed(2)} ${(up * 6).toFixed(2)}`,
+    `${up.toFixed(2)} ${(up * 6).toFixed(2)}`, '---',
+    ` 259       0 nvme0n1 9000 10 ${Math.round(st.rd)} 500 7000 20 ${Math.round(st.wr)} 900 0 800 1400`, '---',
+    'Filesystem     1024-blocks     Used Available Capacity Mounted on',
+    `/dev/nvme0n1p2 ${200 * K} ${Math.round(200 * K * root / 100)} ${Math.round(200 * K * (1 - root / 100))} ${Math.round(root)}% /`,
+    'tmpfs 8000000 2000 7998000 1% /run',
+    `/dev/nvme1n1 ${2048 * K} ${Math.round(2048 * K * data / 100)} ${Math.round(2048 * K * (1 - data / 100))} ${Math.round(data)}% /data`,
   ].join('\n') + '\n';
 }
 
 function startFake(h) {
-  const st = { user: 100000, sys: 30000, idle: 900000, rx: 5e9, tx: 2e9, t0: Date.now() };
+  const st = { user: 100000, sys: 30000, idle: 900000, rx: 5e9, tx: 2e9, rd: 4e7, wr: 9e7, t0: Date.now() };
   const srv = new Server({ hostKeys: [HOSTKEY] }, client => {
     let user = 'demo';
     client.on('error', () => {});
