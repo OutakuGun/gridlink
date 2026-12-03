@@ -320,8 +320,8 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .pane{position:absolute;top:2px;right:6px;bottom:6px;left:6px;padding:0}
 .pane .xterm{height:100%}
 .pane .xterm-viewport{background:transparent!important}
-/* 终端文字描一圈暗边，压在地球亮处也看得清 */
-.pane .xterm-rows{text-shadow:0 0 1px #000,0 0 2px #000,0 0 4px rgba(0,0,0,.95),0 0 9px rgba(0,0,0,.75)}
+/* 终端文字只留一层很细的投影（以前叠 4 层黑色光晕，字边被抹糊）；彩色字的霓虹光、选中高亮见文件末尾“终端文字：清晰 + 霓虹” */
+.pane .xterm-rows{text-shadow:0 0 1.5px rgba(1,4,10,.95),0 1px 2px rgba(1,4,10,.8)}
 .empty{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto}
 .empty-in{max-width:520px;text-align:center;color:var(--fg-2);font-size:13px;line-height:1.8;text-shadow:0 1px 6px rgba(0,0,0,.95)}
 .mascot.big{width:96px;height:96px;margin:0 auto 6px;display:block}
@@ -678,3 +678,22 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .xf-row em{flex:none;font-style:normal;min-width:44px;text-align:right;color:var(--muted)}
 .xf-row.run em{color:#5cf2ff}.xf-row.ok em{color:#2ee6b6}.xf-row.bad em{color:#ff7a8f;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .xf-row.skip{opacity:.5}.xf-row.more{justify-content:center;color:var(--muted)}
+
+/* ================= 终端文字：清晰 + 霓虹 =================
+   正文：白字 + 一层很细的投影，边缘清楚。
+   彩色字（提示符里的用户名、路径、报错、警告等）：同色霓虹光，字本身仍然清晰，光在字外面。
+   选中：亮青→天蓝的高亮条 + 深色字，选中的字不加任何阴影（以前黑色光晕压在青色上，复制的那段特别虚）。 */
+.pane .xterm-rows .xterm-fg-2,.pane .xterm-rows .xterm-fg-10{text-shadow:0 0 8px rgba(46,230,182,.6),0 0 1.5px rgba(1,4,10,.95)}
+.pane .xterm-rows .xterm-fg-4,.pane .xterm-rows .xterm-fg-12{text-shadow:0 0 9px rgba(74,168,255,.75),0 0 1.5px rgba(1,4,10,.95)}
+.pane .xterm-rows .xterm-fg-6,.pane .xterm-rows .xterm-fg-14{text-shadow:0 0 8px rgba(92,242,255,.6),0 0 1.5px rgba(1,4,10,.95)}
+.pane .xterm-rows .xterm-fg-1,.pane .xterm-rows .xterm-fg-9{text-shadow:0 0 8px rgba(255,77,106,.6),0 0 1.5px rgba(1,4,10,.95)}
+.pane .xterm-rows .xterm-fg-3,.pane .xterm-rows .xterm-fg-11{text-shadow:0 0 8px rgba(255,210,122,.5),0 0 1.5px rgba(1,4,10,.95)}
+.pane .xterm-rows .xterm-fg-5,.pane .xterm-rows .xterm-fg-13{text-shadow:0 0 8px rgba(180,140,255,.6),0 0 1.5px rgba(1,4,10,.95)}
+.pane .xterm-rows .xterm-fg-8{text-shadow:0 1px 2px rgba(1,4,10,.9)}
+/* 选中高亮条：圆角 + 外发光；终端没聚焦时淡一点 */
+.pane .xterm .xterm-selection div{background:linear-gradient(90deg,#5cf2ff,#8fb4ff)!important;border-radius:3px;box-shadow:0 0 14px -2px rgba(92,242,255,.7)}
+.pane .xterm:not(.focus) .xterm-selection div{background:linear-gradient(90deg,rgba(92,242,255,.62),rgba(143,180,255,.62))!important;box-shadow:none}
+/* 选中的字：去掉阴影；格子自带的不透明底色去掉，让下面的渐变高亮条露出来 */
+.pane .xterm-rows span[style*="color:#01121c"]{text-shadow:none!important;background-color:transparent!important}
+/* 光标：发光的青色方块 */
+.pane .xterm.focus .xterm-rows .xterm-cursor.xterm-cursor-block{box-shadow:0 0 12px 1px rgba(92,242,255,.75);border-radius:1px}

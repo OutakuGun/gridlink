@@ -27,9 +27,10 @@
 
   const THEME = {
     background: 'rgba(0,0,0,0)', foreground: '#e6f4ff', cursor: '#5cf2ff', cursorAccent: '#010103', // 透明：命令直接写在星空里
-    selectionBackground: 'rgba(92,242,255,.28)',
-    black: '#2a3546', red: '#ff4d6a', green: '#2ee6b6', yellow: '#ffd27a', blue: '#3d9bff', magenta: '#b48cff', cyan: '#5cf2ff', white: '#d6e4f2',
-    brightBlack: '#6b7f96', brightRed: '#ff9ab3', brightGreen: '#a9ffdc', brightYellow: '#ffe6a8', brightBlue: '#b3ccff', brightMagenta: '#ffbfe6', brightCyan: '#aff0ff', brightWhite: '#ffffff',
+    // 选中：亮青色高亮条 + 深色字（清晰，不发虚）；高亮条的渐变和光晕在 style.css 末尾。#01121c 在 CSS 里用来认出选中的字
+    selectionBackground: 'rgba(92,242,255,.92)', selectionForeground: '#01121c', selectionInactiveBackground: 'rgba(127,166,255,.6)',
+    black: '#2a3546', red: '#ff4d6a', green: '#2ee6b6', yellow: '#ffd27a', blue: '#4aa8ff', magenta: '#b48cff', cyan: '#5cf2ff', white: '#d6e4f2',
+    brightBlack: '#6b7f96', brightRed: '#ff8a9e', brightGreen: '#7dffd0', brightYellow: '#ffe6a8', brightBlue: '#9cc4ff', brightMagenta: '#cdb6ff', brightCyan: '#aff0ff', brightWhite: '#ffffff',
   };
 
   /* ================= WebSocket ================= */
@@ -353,7 +354,9 @@
     $('empty').hidden = true;
     const pane = document.createElement('div'); pane.className = 'pane'; panes.appendChild(pane);
     const term = new window.Terminal({
-      fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei", monospace', fontSize: S.font, lineHeight: 1.12,
+      fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei", monospace', fontSize: S.font, lineHeight: 1.18,
+      // 粗体不换成浅色：提示符的绿色用户名、蓝色路径保持饱和的霓虹色（光晕见 style.css 末尾）
+      drawBoldTextInBrightColors: false, fontWeightBold: '600',
       cursorBlink: true, cursorStyle: 'block', theme: THEME, scrollback: 8000, allowTransparency: true,
       rightClickSelectsWord: false, macOptionIsMeta: true,
     });
