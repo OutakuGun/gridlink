@@ -130,11 +130,19 @@
        夜里没有楼栋级别的真实夜景照片，所以用同一张航拍图合成：屋顶、马路、桥这类灰色 / 亮色的人造表面发出暖光，
        植被和水面保持黑暗；哪里亮、亮多少由 NASA 夜景决定（市中心亮、郊区暗、荒野不亮）。
        灯光落在楼和路上，而不是一层飘在空中的黄雾。 */
+    // 白天：以前“地形第 12 级以上的地块才叠航拍”，斜着看或刚拉近时，相邻地块一块是航拍（Esri，偏黄、清晰）、
+    //   一块是 Sentinel（偏绿、模糊），拼出一块块颜色不同的补丁。现在联网时白天从全球到街道全部用 Esri 高清航拍，
+    //   画面里只有一种图源；Sentinel 留在下面垫底（高清还没下载完或离线时看到的是它，不会露黑）。
+    //   夜里的合成灯光要用 NASA 8 级数据、逐像素加工很费 CPU，仍从第 12 级开始
     const HI_MIN = 12, HI_MAX = 18;
-    const hiProvider = () => new C.UrlTemplateImageryProvider({
-      url: '/tiles/hi/{z}/{x}/{y}.jpg', tilingScheme: new C.WebMercatorTilingScheme(), minimumLevel: HI_MIN - 1, maximumLevel: HI_MAX,
-      credit: new C.Credit('高清航拍 Esri World Imagery（Esri、Maxar、Earthstar Geographics 及 GIS 用户社区）'),
-    });
+    const hiProvider = (minLevel = HI_MIN - 1) => {
+      const p = new C.UrlTemplateImageryProvider({
+        url: '/tiles/hi/{z}/{x}/{y}.jpg', tilingScheme: new C.WebMercatorTilingScheme(), minimumLevel: minLevel, maximumLevel: HI_MAX,
+        credit: new C.Credit('高清航拍 Esri World Imagery（Esri、Maxar、Earthstar Geographics 及 GIS 用户社区）'),
+      });
+      p.errorEvent.addEventListener(() => {}); // 没有数据的地方后台返回 404，地球自动用上一级的图放大来填；不在控制台刷错误
+      return p;
+    };
     // NASA 夜景 8 级瓦片 → 每个像素的灯光强度 0～1（自己下载解码，地理方向：第 0 行在北边）
     const nasaCache = new Map();
     function nasaK(x8, y8) {
@@ -228,8 +236,8 @@
       return p;
     }
     function addHiLayers(on) {
-      if (!on) return;
-      L.hiDay = new C.ImageryLayer(hiProvider(), { nightAlpha: 0.0, minimumTerrainLevel: HI_MIN, brightness: 1.05, saturation: 1.1 });
+      if (!on) { L.hiDay = L.hiNight = null; return; } // 切到离线时旧图层已被 removeAll 销毁
+      L.hiDay = new C.ImageryLayer(hiProvider(1), { nightAlpha: 0.0, brightness: 1.05, saturation: 1.1 });
       L.hiNight = new C.ImageryLayer(nightCityProvider(), { dayAlpha: 0.0, nightAlpha: 1.0, minimumTerrainLevel: HI_MIN, brightness: 3.3 }); // 夜面 ×0.3，补回原亮度
       viewer.imageryLayers.add(L.hiDay); viewer.imageryLayers.add(L.hiNight);
     }

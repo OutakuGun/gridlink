@@ -59,6 +59,7 @@ function get(p, headers = {}) {
     ok('离线底图瓦片', (await get('/tiles/sat/0/0/0.jpg')).status === 200 && (await get('/tiles/sat/5/27/12.jpg')).status === 200);
     ok('离线夜景瓦片（城市灯光）', (await get('/tiles/night/0/0/0.png')).status === 200 && (await get('/tiles/night/3/6/2.png')).status === 200 && (await get('/tiles/night/9/1/1.png')).status === 404);
     ok('离线时没缓存的高清瓦片返回 404', (await get('/tiles/sat/9/400/200.jpg')).status === 404 && (await get('/tiles/dem/8/100/100.png')).status === 404);
+    ok('高清航拍占位图识别（普通图片不误判）', (() => { const T = require(path.join(ROOT, 'lib', 'tiles.js')); return !T.isPlaceholder('hi', Buffer.from('not a placeholder')) && !T.isPlaceholder('sat', Buffer.alloc(100)); })());
     ok('瓦片参数越界被拒绝', (await get('/tiles/sat/3/99/0.jpg')).status === 404 && (await get('/tiles/xyz/0/0/0.jpg')).status !== 200);
     ok('地球引擎和国界数据', (await get('/vendor/cesium/Cesium.js')).status === 200 && (await get('/earth/borders.json')).status === 200 && (await get('/earth/labels.json')).body.includes('中国'));
     ok('地名数据（城市 / 省州 / 山峰 / 海域）', await (async () => { const r = await get('/earth/places.json'); if (r.status !== 200) return false; const p = JSON.parse(r.body); return p.c.length > 5000 && p.a.length > 3000 && p.p.some(x => x[0] === '珠穆朗玛峰') && p.c.some(x => x[0] === '东京'); })());

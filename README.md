@@ -97,7 +97,7 @@ npm run build:win
 | 用途 | 服务 | 发出去的内容 |
 |---|---|---|
 | 高清卫星图 | tiles.maps.eox.at（Sentinel-2 cloudless 2023） | 正在看的地图瓦片编号 |
-| 拉近后的高清航拍 | server.arcgisonline.com（Esri World Imagery） | 正在看的地图瓦片编号（只在拉近到约 15 公里以内时） |
+| 拉近后的高清航拍 | server.arcgisonline.com（Esri World Imagery） | 正在看的地图瓦片编号（联网时白天一侧都用它；看过的存在本机缓存） |
 | 地点搜索 | nominatim.openstreetmap.org，没结果时 geocode.arcgis.com（Esri） | 你输入的搜索词（只在按回车在线搜索时） |
 | 360° 街景 | www.google.com/maps（在浏览器里打开） | 地图中心的经纬度（只在点「街」时） |
 | 夜景城市灯光 | gibs.earthdata.nasa.gov（NASA） | 正在看的夜景瓦片编号 |
@@ -113,7 +113,7 @@ npm run build:win
 
 - 地球引擎：CesiumJS 1.147.0（Apache-2.0），在 `vendor/cesium`，许可证见同目录下的 `LICENSE.md`。
 - 卫星图：Sentinel-2 cloudless 2023，© EOX IT Services GmbH，CC BY-NC-SA 4.0（仅限非商业使用），内含经过处理的 Copernicus Sentinel 2023 数据。程序自带 0～5 级离线底图（`public/earth/sat`，约 6 MB），可以用 `node tools/fetch-tiles.js 5` 重新下载。
-- 高清航拍：Esri World Imagery（Esri、Maxar、Earthstar Geographics 及 GIS 用户社区），个人非商业使用，只在线、拉近时显示（城市里约 0.3～0.6 米一个像素，能看清每栋楼）。夜里拉近时的城市灯光是用这张航拍图按 NASA 夜景亮度合成的（屋顶、街道发光，植被和水面不亮），不是真实的夜间照片。
+- 高清航拍：Esri World Imagery（Esri、Maxar、Earthstar Geographics 及 GIS 用户社区），个人非商业使用，只在线；联网时白天一侧从全球到街道都用它，Sentinel-2 垫在下面（离线或还没下载完时显示）。Esri 在没有数据的地方返回的灰色 “Map data not yet available” 占位图会被识别丢掉，改用上一级的图放大（城市里约 0.3～0.6 米一个像素，能看清每栋楼）。夜里拉近时的城市灯光是用这张航拍图按 NASA 夜景亮度合成的（屋顶、街道发光，植被和水面不亮），不是真实的夜间照片。
 - 夜景城市灯光：NASA VIIRS Black Marble 2016（公有领域），自带 0～3 级离线瓦片（`public/earth/night`，约 2 MB），联网时最高到 8 级；用 `node tools/fetch-tiles.js 3 night` 重新下载。
 - 地形：AWS Terrain Tiles（Mapzen 开放数据，来源包括 SRTM、GMTED、ETOPO1 等）。日本范围内改用国土地理院 数値標高モデル（DEM10B / DEM5A，裸地高程，不含楼房和树木），缺数据的地方用 AWS 补。AWS 的高程在城市里把楼也算成了地面，拉近看航拍时房子会扭曲；日本以外的城市目前还有这个问题。
 - 地名：Natural Earth 1:10m（公有领域），包括城市 7342 个、省州 4605 个、山脉沙漠岛屿 1282 个、山峰 639 座、海域 295 个，自带中文名，部分是繁体。用 `node tools/build-places.js <geojson 目录>` 生成 `public/earth/places.json`。地图右下角的「文」按钮可以显示或隐藏地名。
