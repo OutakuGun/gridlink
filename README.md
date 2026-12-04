@@ -97,7 +97,7 @@ npm run build:win
 | 用途 | 服务 | 发出去的内容 |
 |---|---|---|
 | 高清卫星图 | tiles.maps.eox.at（Sentinel-2 cloudless 2023） | 正在看的地图瓦片编号 |
-| 拉近后的高清航拍 | server.arcgisonline.com（Esri World Imagery） | 正在看的地图瓦片编号（联网时白天一侧都用它；看过的存在本机缓存） |
+| 拉近后的高清航拍 | server.arcgisonline.com（Esri World Imagery）；主图库没有的那几块再问 clarity.maptiles.arcgis.com → wayback.maptiles.arcgis.com（Esri 历史影像） | 正在看的地图瓦片编号（联网时白天一侧都用它；看过的存在本机缓存） |
 | 地点搜索 | nominatim.openstreetmap.org，没结果时 geocode.arcgis.com（Esri） | 你输入的搜索词（只在按回车在线搜索时） |
 | 360° 街景 | www.google.com/maps（在浏览器里打开） | 地图中心的经纬度（只在点「街」时） |
 | 夜景城市灯光 | gibs.earthdata.nasa.gov（NASA） | 正在看的夜景瓦片编号 |

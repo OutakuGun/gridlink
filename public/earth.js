@@ -134,7 +134,7 @@
     //   一块是 Sentinel（偏绿、模糊），拼出一块块颜色不同的补丁。现在联网时白天从全球到街道全部用 Esri 高清航拍，
     //   画面里只有一种图源；Sentinel 留在下面垫底（高清还没下载完或离线时看到的是它，不会露黑）。
     //   夜里的合成灯光要用 NASA 8 级数据、逐像素加工很费 CPU，仍从第 12 级开始
-    const HI_MIN = 12, HI_MAX = 18;
+    const HI_MIN = 12, HI_MAX = 19; // 19 级约 0.3 米一个像素（没有这一级的地方自动用 18 级放大）
     const hiProvider = (minLevel = HI_MIN - 1) => {
       const p = new C.UrlTemplateImageryProvider({
         url: '/tiles/hi/{z}/{x}/{y}.jpg', tilingScheme: new C.WebMercatorTilingScheme(), minimumLevel: minLevel, maximumLevel: HI_MAX,
@@ -351,7 +351,7 @@
     globe.maximumScreenSpaceError = 2; // 越小越清晰（加载更高一级的瓦片），2 是清晰和流畅之间的折中
     globe.preloadSiblings = false;
     scene.fog.enabled = true;
-    scene.screenSpaceCameraController.minimumZoomDistance = 600;
+    scene.screenSpaceCameraController.minimumZoomDistance = 200; // 能拉到离地 200 米，看清单栋房子
     // 360 度自由旋转：不把相机锁在南北轴上，上下拖动可以越过两极一直翻转（点 ⌂ 回到北方朝上的全貌）
     camera.constrainedAxis = undefined;
     scene.screenSpaceCameraController.inertiaSpin = 0.93;
@@ -673,7 +673,7 @@
     //   触摸板双指捏合：Chrome / Edge 会变成 Ctrl+滚轮，数值小，灵敏度调高；并阻止浏览器缩放整个网页
     //   （触摸屏的双指捏合仍交给 Cesium 原生处理）
     scene.screenSpaceCameraController.zoomEventTypes = [C.CameraEventType.RIGHT_DRAG, C.CameraEventType.PINCH];
-    const MIN_DIST = 500; // 离（放大后的）地面至少 500 米；最远距离 maxH 由 refit() 算
+    const MIN_DIST = 200; // 离（放大后的）地面至少 200 米；最远距离 maxH 由 refit() 算
     let zoomLog = 0, zoomX = 0, zoomY = 0;
     container.addEventListener('wheel', e => {
       e.preventDefault(); e.stopPropagation();
