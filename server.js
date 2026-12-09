@@ -313,7 +313,7 @@ function startCollector(s) {
       });
     } catch { fail(); }
   }
-  tick();
+  s.mTimer = setTimeout(tick, 1500); // 先让终端提示符出来，再开始采集（慢的服务器上不和打开终端抢时间）
 }
 function stopCollector(s) {
   clearTimeout(s.mTimer);
@@ -336,15 +336,41 @@ const ended = new Map();     // 会话钥匙 → 结束原因（页面回来时�
 const TAIL_MAX = 2 * 1024 * 1024; // 每个会话保留最近 2M 字的输出
 const keepMs = () => { try { return Math.max(0, config.load().session.keepMinutes) * 60000; } catch { return 30 * 60000; } };
 const fmtKeep = ms => (ms >= 3600000 ? `${+(ms / 3600000).toFixed(1)} 小时` : `${Math.round(ms / 60000)} 分钟`);
+// 终端输出：同一轮事件循环里收到的几段合成一条消息再发（不增加延迟；大量输出时消息数少很多）。
+// 其他消息发出前先把攒着的输出发掉，保证先后顺序不乱
 function emit(s, msg) {
   if (msg.t === 'out') {
     s.outTotal += msg.d.length;
     s.tail += msg.d;
     if (s.tail.length > TAIL_MAX * 1.25) s.tail = s.tail.slice(-TAIL_MAX);
+    if (!s.ws) return;
+    s.obuf += msg.d;
+    if (!s.oflush) s.oflush = setImmediate(flushOut, s);
+    return;
   }
+  flushOut(s);
   if (s.ws) send(s.ws, msg);
 }
+function flushOut(s) {
+  if (s.oflush) { clearImmediate(s.oflush); s.oflush = null; }
+  const d = s.obuf; s.obuf = '';
+  if (d && s.ws) send(s.ws, { t: 'out', sid: s.sid, d });
+}
+// 流量控制：页面来不及显示（比如 cat 一个大文件）时页面说“停一下”，这里暂停读 SSH 输出，
+// 服务器那边的程序就像在真终端里一样等着；页面跟上了再继续。这样浏览器不会被灌爆卡死，Ctrl+C 也能马上生效。
+// 保险：暂停超过 30 秒没收到“继续”就自动继续（消息丢了也不会一直卡住）
+function setFlow(s, on) {
+  clearTimeout(s.flowT); s.flowT = null;
+  if (!on && s.stream && !s.closed) s.flowT = setTimeout(() => setFlow(s, true), 30000);
+  if (!s.stream || s.flowOn === on) return;
+  s.flowOn = on;
+  try {
+    if (on) { s.stream.resume(); s.stream.stderr.resume(); } else { s.stream.pause(); s.stream.stderr.pause(); }
+  } catch { /* */ }
+}
 function detach(s, keep) {
+  flushOut(s);
+  setFlow(s, true); // 没有页面时照常读输出（存进 tail），不能让服务器上的程序一直等着
   if (s.ws) s.ws.sessions.delete(s.sid);
   s.ws = null; s.detachedAt = Date.now();
   clearTimeout(s.detachTimer);
@@ -354,6 +380,11 @@ function detach(s, keep) {
 function attach(ws, s, sid, recv, cols, rows) {
   if (s.ws && s.ws !== ws) s.ws.sessions.delete(s.sid); // 同一个页面换了新连接（旧连接还没被发现断开）
   clearTimeout(s.detachTimer);
+  // 还没发出去的输出已经算在 outTotal / tail 里，下面按页面收到的字数一起补，这里丢掉免得重复
+  if (s.oflush) { clearImmediate(s.oflush); s.oflush = null; }
+  s.obuf = '';
+  s.rx = 0; s.tx = 0; // 断开期间攒下的字节数不算进“每秒流量”，否则接回时地球上会闪一下很大的流量
+  setFlow(s, true);
   s.ws = ws; s.sid = sid; s.detachedAt = 0;
   ws.sessions.set(sid, s);
   send(ws, { t: 'state', sid, state: 'connected', infos: s.infos, chain: s.chain, key: s.key, t0: s.t0, resumed: true });
@@ -380,13 +411,14 @@ async function openSession(ws, m) {
   try { c = config.load(); inv = config.inventory(c); } catch (e) { send(ws, { t: 'state', sid, state: 'error', msg: e.message }); return; }
   const target = inv.find(h => h.name === m.name);
   if (!target) { send(ws, { t: 'state', sid, state: 'error', msg: `找不到服务器 ${m.name}，配置可能刚被修改` }); return; }
-  const s = { sid, ws, key: crypto.randomBytes(12).toString('hex'), name: target.name, cols: clampInt(m.cols, 20, 500, 80), rows: clampInt(m.rows, 5, 200, 24), rx: 0, tx: 0, closed: false, client: null, jumps: [], stream: null, t0: Date.now(), tail: '', outTotal: 0 };
+  const s = { sid, ws, key: crypto.randomBytes(12).toString('hex'), name: target.name, cols: clampInt(m.cols, 20, 500, 80), rows: clampInt(m.rows, 5, 200, 24), rx: 0, tx: 0, closed: false, client: null, jumps: [], stream: null, t0: Date.now(), tail: '', outTotal: 0, obuf: '', oflush: null, flowOn: true, flowT: null };
   ws.sessions.set(sid, s);
   send(ws, { t: 'state', sid, state: 'connecting' });
+  let trusted = false; // 这次连接新信任 / 更新了主机指纹（审计类型 key）：连上后要让页面刷新主机信息
   const ui = {
     ask: (kind, data) => ask(ws, sid, kind, data),
     note: (text, ok) => { if (!s.closed) emit(s, { t: 'out', sid: s.sid, d: `\x1b[${ok ? '32' : '90'}m${text}\x1b[0m\r\n` }); },
-    audit,
+    audit: (type, msg) => { if (type === 'key') trusted = true; audit(type, msg); },
     savePassword: async (h, pw) => {
       try {
         config.setPassword(h.name, await secrets.protect(pw));
@@ -401,9 +433,9 @@ async function openSession(ws, m) {
     r = await connectChain(target, spec => config.resolveJump(inv, spec, c), ui);
   } catch (e) {
     const msg = friendly(e);
-    if (!s.closed) {
-      send(ws, { t: 'out', sid, d: `\x1b[31m✕ ${msg}\x1b[0m\r\n` });
-      send(ws, { t: 'state', sid, state: 'error', msg });
+    if (!s.closed) { // 走 emit：先把攒着的连接过程提示发掉，顺序不乱
+      emit(s, { t: 'out', sid, d: `\x1b[31m✕ ${msg}\x1b[0m\r\n` });
+      emit(s, { t: 'state', sid, state: 'error', msg });
     }
     audit('fail', `连接 ${target.name} 失败：${msg}`);
     if (isNetworkError(e) && e.hop && inv.some(h => h.name === e.hop.name)) setStatus(e.hop.name, { st: 'down', msg });
@@ -438,7 +470,7 @@ async function openSession(ws, m) {
     audit('conn', `连接 ${target.name}（${target.user}@${target.host}:${target.port}${chain.length > 1 ? '，经 ' + chain.slice(0, -1).join(' → ') : ''}）· ${last.auth || '无需认证'}`);
     const st = status.get(target.name);
     if (!st || st.st !== 'ok') setStatus(target.name, { st: 'ok', rtt: st && st.rtt });
-    broadcastAll(hostsMessage()); // 新信任的指纹要显示出来
+    if (trusted) broadcastAll(hostsMessage()); // 新信任的指纹要显示出来（以前每次连接都让所有页面整个重绘一遍）
     startCollector(s);
   });
 }
@@ -446,8 +478,9 @@ async function openSession(ws, m) {
 function closeSession(s, reason, silent) {
   if (s.closed) return;
   s.closed = true;
+  flushOut(s);
   if (s.ws) s.ws.sessions.delete(s.sid);
-  clearTimeout(s.detachTimer);
+  clearTimeout(s.detachTimer); clearTimeout(s.flowT);
   if (byKey.delete(s.key)) { ended.set(s.key, reason); if (ended.size > 300) ended.delete(ended.keys().next().value); }
   stopCollector(s);
   upload.closeSftp(s);
@@ -469,6 +502,7 @@ async function handle(ws, m) {
       s.cols = clampInt(m.cols, 20, 500, s.cols); s.rows = clampInt(m.rows, 5, 200, s.rows);
       if (s.stream) { try { s.stream.setWindow(s.rows, s.cols, 0, 0); } catch { /* */ } }
       return;
+    case 'flow': if (s) setFlow(s, !!m.on); return; // 页面显示跟不上 / 跟上了
     case 'close': if (s) closeSession(s, '已关闭', true); return;
     case 'attach': // 页面重新连上：接回还在后台保留的会话。recv：这个标签已经收到的输出字数（新开的标签是 0）
       for (const it of Array.isArray(m.list) ? m.list.slice(0, 50) : []) {
@@ -614,4 +648,10 @@ server.listen(PORT, BIND, () => {
   scheduleProbe();
   try { if (config.load().probe.onStart) setTimeout(() => probeAll(), 300); } catch (e) { console.error(e.message); }
   setTimeout(refreshGeo, 500);
+  // 已保存的密码提前在后台解密好：第一次连接时省掉启动 PowerShell 的 1 秒多
+  setTimeout(() => {
+    let list = [];
+    try { list = config.inventory(config.load()).map(h => h.passwordEnc).filter(Boolean); } catch { return; }
+    secrets.warm(list).catch(e => console.error('预热密码失败', e.message));
+  }, 1500);
 });

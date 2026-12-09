@@ -22,7 +22,7 @@
     broadcast: false, font: store.get('font', 13), filterTxt: '', filterSt: 'all',
     connected: false, probing: false, asks: [], lastProbe: null,
   };
-  let ws = null, sidSeq = 0;
+  let ws = null, sidSeq = 0, statusRaf = 0;
   const wsSend = m => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
 
   const THEME = {
@@ -38,6 +38,7 @@
     ws = new WebSocket(`ws://${location.host}/ws`);
     ws.onopen = () => {
       S.connected = true; $('offline').hidden = true;
+      for (const s of S.sessions) s.paused = false; // 接回会话时后台会恢复读取
       // 接回后台保留着的会话（切换网页时页面被浏览器冻结，连接断过）
       const list = S.sessions.filter(s => s.detached && s.key).map(s => ({ key: s.key, sid: s.sid, recv: s.recv || 0, cols: s.term.cols, rows: s.term.rows }));
       if (list.length) wsSend({ t: 'attach', list });
@@ -72,7 +73,10 @@
         renderAll();
         break;
       }
-      case 'status': S.status[m.name] = m.s; S.lastProbe = new Date(); renderHosts(); renderIntel(); updateGlobe(); updateKpis(); break;
+      case 'status': // 一次检测会接连收到很多台的状态：攒到下一帧一起重绘，不是每台都把列表、情报栏、地球重绘一遍
+        S.status[m.name] = m.s; S.lastProbe = new Date();
+        if (!statusRaf) statusRaf = requestAnimationFrame(() => { statusRaf = 0; renderHosts(); renderIntel(); updateGlobe(); updateKpis(); });
+        break;
       case 'probing': S.probing = m.on; $('probeBtn').textContent = m.on ? '检测中…' : '检测连通性'; $('probeBtn').disabled = m.on; break;
       case 'out': { const s = bySid(m.sid); if (s) { writeOut(s, m.d); s.recv = (s.recv || 0) + m.d.length; if (s !== S.active && !s.unread) { s.unread = true; renderTabs(); } } break; }
       case 'state': { const s = bySid(m.sid); if (s) setState(s, m.state, m.msg, m); break; }
@@ -111,14 +115,40 @@
 
   // 写入终端前给 ll / ls -l 的目录列表分色（lscolor.js）；vim、htop 等全屏程序（备用屏幕）不处理。命令面板可以关掉
   const LSC = { on: store.get('lsColor', true) };
+  // 流量控制：终端还没处理完的字数超过 FLOW_HI，就让后台暂停读这个会话的 SSH 输出，降到 FLOW_LO 以下再继续
+  // （见 server.js 的 setFlow）。cat 一个大文件时页面不会被灌爆卡死，Ctrl+C 也能马上停下来。
+  // 页面在后台看不见时不暂停：浏览器会把后台页面放慢，暂停的话服务器上正在跑的程序会一直等着
+  const FLOW_HI = 512 * 1024, FLOW_LO = 64 * 1024;
+  function setPaused(s, on) {
+    if (s.paused === on) return;
+    s.paused = on;
+    wsSend({ t: 'flow', sid: s.sid, on: !on });
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) for (const s of S.sessions) setPaused(s, false); });
   function writeOut(s, d) {
+    const n = d.length, sid = s.sid;
+    s.fq = (s.fq || 0) + n;
+    const done = () => { if (s.sid !== sid) return; s.fq -= n; if (s.paused && s.fq < FLOW_LO) setPaused(s, false); }; // 重连后旧的回调不算数
     const st = s.lsSt || (s.lsSt = { pend: '' });
     clearTimeout(s.lsT);
     const L = window.LsColor;
-    if (!LSC.on || !L || s.term.buffer.active.type === 'alternate') { s.term.write(st.pend + d); st.pend = ''; return; }
-    const user = (S.byName[s.name] || {}).user || '';
-    s.term.write(L.feed(st, d, user));
-    if (st.pend) s.lsT = setTimeout(() => { if (st.pend) s.term.write(L.flush(st, user)); }, 40); // 半行最多等 40ms
+    if (!LSC.on || !L || s.term.buffer.active.type === 'alternate') { s.term.write(st.pend + d, done); st.pend = ''; }
+    else {
+      const user = (S.byName[s.name] || {}).user || '';
+      s.term.write(L.feed(st, d, user), done);
+      if (st.pend) s.lsT = setTimeout(() => { if (st.pend) s.term.write(L.flush(st, user)); }, 40); // 半行最多等 40ms
+    }
+    if (s.fq > FLOW_HI && !document.hidden) setPaused(s, true);
+  }
+  // 发给后台的输入按 32K 字一段：一次粘贴几 MB 的文本时，一条消息超过后台 2MB 的上限会把整个页面的连接断掉
+  function sendIn(sid, d) {
+    for (let i = 0; i < d.length;) {
+      let j = Math.min(d.length, i + 32768);
+      const c = d.charCodeAt(j - 1);
+      if (j < d.length && c >= 0xd800 && c <= 0xdbff) j--; // 不把一个 emoji（两个字符）劈成两半
+      wsSend({ t: 'in', sid, d: d.slice(i, j) });
+      i = j;
+    }
   }
   function hostState(name) {
     if (S.sessions.some(s => s.name === name && s.state === 'connected')) return 'live';
@@ -261,6 +291,13 @@
       const lbl = bad ? '✕' : s2 && s2.rtt && !S.byName[n]?.jump ? s2.rtt + 'ms' : '';
       chain += `<span class="link${bad ? ' bad' : hs === 'live' || (live && !isLast) ? '' : ' idle'}"><span>${lbl}</span></span><span class="node ${bad ? 'bad' : isLast ? 'tg' : ''}">${esc(n)}</span>`;
     });
+    // 操作按钮放在主机名下面：连上以后指标和磁盘占用变多，以前在最底下的按钮会被挤出可见范围
+    const acts = `<div class="acts">
+        <button class="btn pri" type="button" id="aConn">${sess.length ? '再开一个终端' : 'SSH 连接'}</button>
+        ${!h.jump ? '<button class="btn" type="button" id="aProbe">检测</button>' : ''}
+        <button class="btn" type="button" id="aCopy" title="${esc(sshCommand(h))}">复制 ssh 命令</button>
+        <button class="btn" type="button" id="aEdit">编辑</button>
+      </div>`;
     const authCfg = h.key ? `私钥 ${h.key}` : h.agent ? 'ssh-agent' : h.hasPassword ? (h.plainPassword ? '已保存的密码（旧版明文，重新保存一次即可加密）' : '已保存的密码（加密），自动登录') : '默认密钥，不行再询问密码';
     el.innerHTML = `
       <div class="ih">
@@ -269,19 +306,14 @@
           ${status && status.st === 'down' ? `<br><span class="r">${esc(status.msg || '不通')}</span>` : ''}${h.note ? `<br>${esc(h.note)}` : ''}</div>
         ${geoHtml(h)}
       </div>
+      ${acts}
       ${metHtml}
       <div class="blk"><h3>连接链路</h3><div class="chain">${chain}</div></div>
       <div class="blk sec"><h3>安全</h3><dl class="kv">
         <dt>认证配置</dt><dd>${esc(authCfg)}</dd>
         ${info ? `<dt>本次认证</dt><dd class="ok">${esc(info.auth || '—')}</dd><dt>密钥交换</dt><dd>${esc(info.kex || '—')}</dd><dt>加密算法</dt><dd>${esc(info.cipher || '—')}</dd>` : ''}
         <dt>主机指纹</dt>${h.fp ? `<dd class="ok">${esc(h.fp)}<button class="btn sm mini" type="button" id="forgetFp" title="下次连接时重新确认指纹">忘记</button></dd>` : '<dd class="warn">尚未信任（第一次连接时确认）</dd>'}
-      </dl></div>
-      <div class="acts">
-        <button class="btn pri" type="button" id="aConn">${sess.length ? '再开一个终端' : 'SSH 连接'}</button>
-        ${!h.jump ? '<button class="btn" type="button" id="aProbe">检测</button>' : ''}
-        <button class="btn" type="button" id="aCopy" title="${esc(sshCommand(h))}">复制 ssh 命令</button>
-        <button class="btn" type="button" id="aEdit">编辑</button>
-      </div>`;
+      </dl></div>`;
     $('aConn').onclick = () => openSession(h.name);
     if ($('aProbe')) $('aProbe').onclick = () => { wsSend({ t: 'probe', name: h.name }); toast(`正在检测 ${h.name}…`); };
     $('aCopy').onclick = () => copyText(sshCommand(h), '已复制：' + sshCommand(h));
@@ -415,7 +447,7 @@
     if (!S.byName[s.name]) { toast(`配置里已经没有 ${s.name} 了`, true); return; }
     if (!S.connected) { toast('后台服务未连接', true); return; }
     s.sid = 's' + (++sidSeq) + '-' + Date.now().toString(36);
-    s.state = 'connecting'; s.t0 = Date.now(); s.info = null; s.key = null; s.detached = false; s.recv = 0;
+    s.state = 'connecting'; s.t0 = Date.now(); s.info = null; s.key = null; s.detached = false; s.recv = 0; s.fq = 0; s.paused = false;
     s.term.write('\r\n\x1b[36m▶ 重新连接…\x1b[0m\r\n');
     wsSend({ t: 'open', sid: s.sid, name: s.name, cols: s.term.cols, rows: s.term.rows });
     renderTabs(); renderHosts(); updateGlobe();
@@ -424,8 +456,8 @@
   function input(s, d) {
     if (s.state === 'closed' || s.state === 'error') { if (d === '\r') reconnect(s); return; }
     if (s.state !== 'connected') return;
-    if (S.broadcast) { for (const x of S.sessions) if (x.state === 'connected') wsSend({ t: 'in', sid: x.sid, d }); }
-    else wsSend({ t: 'in', sid: s.sid, d });
+    if (S.broadcast) { for (const x of S.sessions) if (x.state === 'connected') sendIn(x.sid, d); }
+    else sendIn(s.sid, d);
   }
   function keyHandler(s, e) {
     if (e.type !== 'keydown') return true;

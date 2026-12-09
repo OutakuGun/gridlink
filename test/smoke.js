@@ -149,6 +149,34 @@ function get(p, headers = {}) {
     const tr = await waitFor(m => m.t === 'traffic', 3000, 'traffic');
     ok('流量统计', tr.list.some(x => x.sid === 'a'));
 
+    // ---- 流量控制：页面说“停”就不再收到输出，说“继续”接着来；Ctrl+C 能停下大量输出 ----
+    let floodBytes = 0;
+    const floodCount = raw => { const m = JSON.parse(raw); if (m.t === 'out' && m.sid === 'a') floodBytes += m.d.length; };
+    ws.on('message', floodCount);
+    sendj({ t: 'in', sid: 'a', d: 'flood\r' });
+    for (let i = 0; i < 80 && floodBytes < 300000; i++) await sleep(50);
+    ok('大量输出能收到', floodBytes >= 300000, floodBytes + ' 字');
+    sendj({ t: 'flow', sid: 'a', on: false });
+    await sleep(400); // 已经在路上的消息
+    const p0 = floodBytes; await sleep(800);
+    ok('页面说停：不再收到输出', floodBytes - p0 < 70000, (floodBytes - p0) + ' 字');
+    sendj({ t: 'flow', sid: 'a', on: true });
+    const r0 = floodBytes; await sleep(600);
+    ok('页面说继续：输出恢复', floodBytes - r0 > 100000, (floodBytes - r0) + ' 字');
+    // Ctrl+C：已经在路上的积压送完后就安静了（测试客户端自己不做流量控制，积压比真实页面多，所以给几秒）
+    sendj({ t: 'in', sid: 'a', d: '\x03' });
+    let quiet = false;
+    for (let i = 0; i < 20 && !quiet; i++) { const c0 = floodBytes; await sleep(400); quiet = floodBytes - c0 < 2000; }
+    ok('Ctrl+C 停下大量输出', quiet);
+    ws.off('message', floodCount);
+    for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].t === 'out' && msgs[i].sid === 'a') msgs.splice(i, 1); // 清掉攒下的输出消息
+    const big = 'x'.repeat(100000); // 粘贴大段文字：页面按 32K 一段发，后台逐段写进终端
+    for (let i = 0; i < big.length; i += 32768) sendj({ t: 'in', sid: 'a', d: big.slice(i, i + 32768) });
+    sendj({ t: 'in', sid: 'a', d: '\x03' });
+    let echo = '';
+    await waitFor(m => { if (m.t === 'out' && m.sid === 'a') echo += m.d; return echo.includes('^C'); }, 8000, 'paste echo').catch(() => {});
+    ok('分段粘贴 100K 字全部送到', (echo.match(/x/g) || []).length === 100000, (echo.match(/x/g) || []).length + ' 字');
+
     // ---- 记住的密码 + 跳板 ----
     sendj({ t: 'open', sid: 'b', name: 'inner', cols: 80, rows: 24 });
     const con2 = await waitFor(m => (m.t === 'state' && m.sid === 'b' && m.state !== 'connecting') || (m.t === 'ask' && m.sid === 'b'), 10000, 'jump');

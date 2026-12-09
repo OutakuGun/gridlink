@@ -47,13 +47,21 @@ function fakeShell(stream, user) {
   const prompt = () => stream.write(`${C.g(`${user}@${host}`)}:${C.b('~')}$ `);
   stream.write(`Welcome to GRIDLINK demo server (Ubuntu 24.04 LTS 模拟)\r\n${C.m('这是本机的演示服务器，输入 help 查看可用命令。')}\r\n\r\n`);
   prompt();
-  let line = '';
+  let line = '', flooding = false;
   const out = s => stream.write(s.replace(/\n/g, '\r\n'));
+  // flood：不停地输出，直到 Ctrl+C（测试流量控制：写不进去就等着，和 cat 大文件、yes 这类真程序一样）
+  const flood = () => {
+    let n = 0;
+    flooding = true;
+    stream.once('close', () => { flooding = false; });
+    const pump = () => { while (flooding) { if (!stream.write(`${String(++n).padStart(9)}  GRIDLINK flood test ${'.'.repeat(60)}\r\n`)) { stream.once('drain', pump); return; } } };
+    pump();
+  };
   const run = cmd => {
     const [c] = cmd.trim().split(/\s+/);
     switch (c) {
       case '': break;
-      case 'help': out(`可用命令：${C.c('ls  whoami  hostname  uptime  date  uname -a  top  colors  echo  clear  exit')}\n`); break;
+      case 'help': out(`可用命令：${C.c('ls  whoami  hostname  uptime  date  uname -a  top  colors  echo  clear  flood  exit')}\n`); break;
       case 'ls': out(`${C.b('deploy')}  ${C.b('logs')}  ${C.g('healthcheck.sh')}  notes.md  README.md\n`); break;
       case 'whoami': out(user + '\n'); break;
       case 'hostname': out(host + '\n'); break;
@@ -64,6 +72,7 @@ function fakeShell(stream, user) {
       case 'clear': stream.write('\x1b[2J\x1b[H'); break;
       case 'colors': out([31, 32, 33, 34, 35, 36, 37, 91, 92, 93, 94, 95, 96].map(n => `\x1b[${n}m■ ${n}\x1b[0m`).join(' ') + '\n'); break;
       case 'top': out(`top - ${new Date().toTimeString().slice(0, 8)} up 12 days, load average: 0.52, 0.71, 0.66\n${C.m('    PID USER      %CPU  %MEM COMMAND')}\n   1123 www       23.1   4.2 nginx\n   2231 app       18.7  12.9 node\n   3318 postgres   9.4  21.0 postgres\n    811 root       0.3   0.1 sshd\n`); break;
+      case 'flood': flood(); return 'busy';
       case 'exit': case 'logout': out('logout\n'); stream.exit(0); stream.end(); return false;
       default: out(`${c}: command not found\n`);
     }
@@ -74,7 +83,8 @@ function fakeShell(stream, user) {
     for (let i = 0; i < s.length; i++) {
       const ch = s[i];
       if (ch === '\x1b') { while (i < s.length && !/[A-Za-z~]/.test(s[i + 1] || 'A')) i++; i++; continue; } // 忽略方向键等
-      if (ch === '\r') { stream.write('\r\n'); const cont = run(line); line = ''; if (cont) prompt(); else return; }
+      if (flooding) { if (ch === '\x03') { flooding = false; stream.write('^C\r\n'); prompt(); } continue; } // 输出期间只认 Ctrl+C
+      if (ch === '\r') { stream.write('\r\n'); const cont = run(line); line = ''; if (cont === true) prompt(); else if (!cont) return; }
       else if (ch === '\x7f' || ch === '\b') { if (line) { line = line.slice(0, -1); stream.write('\b \b'); } }
       else if (ch === '\x03') { line = ''; stream.write('^C\r\n'); prompt(); }
       else if (ch === '\x04') { if (!line) { stream.exit(0); stream.end(); return; } }
