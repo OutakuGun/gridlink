@@ -309,6 +309,7 @@
         animation: false, timeline: false, baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
         navigationHelpButton: false, fullscreenButton: false, infoBox: false, selectionIndicator: false, vrButton: false,
         creditContainer: credits, requestRenderMode: true,
+        skyBox: false, // 不要天空盒（连带太阳、月亮也不建）：背景是页面自己的星空，以前建了再隐藏
         useBrowserRecommendedResolution: false, // 按屏幕真实像素渲染：Windows 开了 125% / 150% 缩放时不再被拉糊
         // 省电三件套（以前和上一行的注释写在同一行，被注释掉了：地球每一帧都在重画、不限帧率、4 倍抗锯齿，显卡一直满载）
         maximumRenderTimeChange: 30, targetFrameRate: 30, msaaSamples: 2,
@@ -320,9 +321,6 @@
       return stub;
     }
     const scene = viewer.scene, camera = viewer.camera, globe = scene.globe;
-    if (scene.skyBox) scene.skyBox.show = false;
-    if (scene.sun) scene.sun.show = false;
-    if (scene.moon) scene.moon.show = false;
     scene.backgroundColor = C.Color.TRANSPARENT;
     addNightLayers(online);
     addHiLayers(online);
