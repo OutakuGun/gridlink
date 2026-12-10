@@ -491,7 +491,25 @@
       });
       scene.requestRender();
     }).catch(() => {});
-    api.setPlaces = on => { placeLabels.show = on; placeDots.show = on; scene.requestRender(); };
+    // 拉近后（150 公里以内）换成更细的地名：区、镇、街道、车站…（placenames.js）。它接管时自带的地名和国名先藏起来
+    let placesOn = true, detail = null;
+    const applyPlaces = () => {
+      const near = !!(detail && detail.active);
+      placeLabels.show = placeDots.show = placesOn && !near; countryLabels.show = !near;
+      scene.requestRender();
+    };
+    if (window.PlaceNames) {
+      detail = window.PlaceNames.create({
+        C, scene, camera, globe, font: FONT, onActive: applyPlaces,
+        groundAt: c => { const g = globe.getHeight(c); return g == null ? null : Math.max(0, g); },
+        blocked: () => { // 右边栏（服务器列表、主机情报）底下不放地名，免得和上面的字叠在一起
+          const el = document.querySelector('.side'), r = el && el.getBoundingClientRect(), o = scene.canvas.getBoundingClientRect();
+          return r && r.width && r.height ? [{ l: r.left - o.left, t: r.top - o.top, r: r.right - o.left, b: r.bottom - o.top }] : [];
+        },
+      });
+      viewer.creditDisplay.addStaticCredit(new C.Credit('地名 © OpenStreetMap 贡献者，OpenFreeMap、OpenMapTiles'));
+    }
+    api.setPlaces = on => { placesOn = on; if (detail) detail.setShow(on); applyPlaces(); };
 
     /* ---------- 我 / 服务器 / 链路 ---------- */
     const nodes = new Map(); // name → { ent, lonlat }
@@ -688,8 +706,9 @@
     }
     api.zoomAt = addZoom;
     const tmpDir = new C.Cartesian3(), tmpP = new C.Cartesian3();
-    // 地形放大了 1.6 倍：真实地面高度 = 地形高度 × 放大倍数（瓦片没加载时按海平面算）
-    const groundAt = c => { const g = globe.getHeight(c); return (g > 0 ? g : 0) * (scene.verticalExaggeration || 1); };
+    // 画面上的地面高度（瓦片没加载时按海平面算）。getHeight 返回的已经是放大 1.6 倍之后的高度，
+    // 以前这里又乘了一次，高山高原上会以为地面高得多，拉近到一半就被挡住
+    const groundAt = c => Math.max(0, globe.getHeight(c) || 0);
     function zoomAtCursor(factor) {
       const h = camera.positionCartographic.height;
       if (factor < 1) { if (h < maxH) camera.zoomOut(Math.max(h, 2000) * (1 / factor - 1)); return; } // 缩小：沿视线后退，任何时候都能缩回来
@@ -739,7 +758,7 @@
     scene.preUpdate.addEventListener(() => {
       const h = camera.positionCartographic.height;
       const ve = 1 + 0.6 * Math.min(1, Math.max(0, (Math.log(Math.max(h, 1)) - Math.log(3e3)) / (Math.log(3e4) - Math.log(3e3))));
-      if (Math.abs(scene.verticalExaggeration - ve) > 0.01) scene.verticalExaggeration = ve;
+      if (Math.abs(scene.verticalExaggeration - ve) > 0.01) { scene.verticalExaggeration = ve; if (detail) detail.regroundAll(); }
     });
     const NEAR = Math.log(1.2e5), FAR = Math.log(2.5e6);
     scene.preUpdate.addEventListener(() => {
@@ -845,6 +864,7 @@
       addNightLayers(on);
       addHiLayers(on);
       viewer.terrainProvider = terrain(on);
+      if (detail) detail.setOnline();
     };
     // 布局变了（地图全屏 / 终端最大化）：保持当前看的位置和远近，重新对准中心
     api.reframe = function () {

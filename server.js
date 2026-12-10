@@ -16,6 +16,7 @@ const audit = require('./lib/audit');
 const secrets = require('./lib/secrets');
 const geo = require('./lib/geo');
 const tiles = require('./lib/tiles');
+const labels = require('./lib/labels');
 const upload = require('./lib/upload');
 const search = require('./lib/search');
 const crypto = require('crypto');
@@ -86,6 +87,16 @@ const server = http.createServer((req, res) => {
       if (!t) { res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return; }
       res.writeHead(200, { 'Content-Type': t.type, 'Cache-Control': 'public, max-age=604800' });
       res.end(t.buf);
+    }, () => { res.writeHead(500); res.end(); });
+    return;
+  }
+  // 拉近后的详细地名（区、镇、村、街道、车站…）
+  const lm = /^\/tiles\/labels\/(\d+)\/(\d+)\/(\d+)\.json$/.exec(p);
+  if (lm) {
+    labels.getLabels(+lm[1], +lm[2], +lm[3], mapsOnline).then(t => {
+      if (t == null) { res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return; }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=604800' });
+      res.end(t);
     }, () => { res.writeHead(500); res.end(); });
     return;
   }

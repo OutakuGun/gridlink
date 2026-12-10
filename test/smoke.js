@@ -60,6 +60,44 @@ function get(p, headers = {}) {
     ok('离线夜景瓦片（城市灯光）', (await get('/tiles/night/0/0/0.png')).status === 200 && (await get('/tiles/night/3/6/2.png')).status === 200 && (await get('/tiles/night/9/1/1.png')).status === 404);
     ok('离线时没缓存的高清瓦片返回 404', (await get('/tiles/sat/9/400/200.jpg')).status === 404 && (await get('/tiles/dem/8/100/100.png')).status === 404);
     ok('高清航拍占位图识别（普通图片不误判）', (() => { const T = require(path.join(ROOT, 'lib', 'tiles.js')); return !T.isPlaceholder('hi', Buffer.from('not a placeholder')) && !T.isPlaceholder('sat', Buffer.alloc(100)); })());
+    // ---- 拉近后的详细地名 ----
+    ok('详细地名：解码矢量瓦片并筛选（中文名优先、车站补“站”字、去掉匝道和诊所、同名路只留一条、丢掉瓦片外的）', (() => {
+      const L = require(path.join(ROOT, 'lib', 'labels.js'));
+      // 最小的矢量瓦片编码器：[图层名, [[属性, 点的数组], …]]
+      const vi = n => { const o = []; while (n > 127) { o.push((n % 128) | 128); n = Math.floor(n / 128); } o.push(n); return o; };
+      const f = (id, b) => [...vi(id * 8 + 2), ...vi(b.length), ...b], str = t => [...Buffer.from(t)], zz = n => (n < 0 ? -n * 2 - 1 : n * 2);
+      const layer = ([name, feats]) => {
+        const keys = [], vals = [], body = [...f(1, str(name))];
+        for (const [props, pts] of feats) {
+          const tags = []; for (const k in props) { if (!keys.includes(k)) keys.push(k); vals.push(props[k]); tags.push(...vi(keys.indexOf(k)), ...vi(vals.length - 1)); }
+          const g = []; let x = 0, y = 0; pts.forEach(([a, b], i) => { if (i === 0) g.push(...vi(9)); else if (i === 1) g.push(...vi((pts.length - 1) * 8 + 2)); g.push(...vi(zz(a - x)), ...vi(zz(b - y))); x = a; y = b; });
+          body.push(...f(2, [...f(2, tags), ...f(4, g)]));
+        }
+        keys.forEach(k => body.push(...f(3, str(k))));
+        vals.forEach(v => body.push(...f(4, typeof v === 'number' ? [32, ...vi(v)] : f(1, str(v)))));
+        return f(3, [...body, ...vi(40), ...vi(4096)]);
+      };
+      const buf = Buffer.from([
+        ['building', [[{ name: '房子' }, [[1, 1]]]]],
+        ['place', [[{ class: 'suburb', name: 'Shibuya', 'name:zh': '涩谷区', rank: 3 }, [[2048, 2048]]], [{ class: 'town', name: '隔壁镇' }, [[-50, 100]]], [{ class: 'country', name: '日本' }, [[9, 9]]]]],
+        ['poi', [[{ class: 'railway', subclass: 'station', name: '大手町' }, [[100, 100]]], [{ class: 'hospital', subclass: 'clinic', name: '小诊所' }, [[200, 100]]]]],
+        ['transportation_name', [[{ class: 'primary', name: '中央通' }, [[0, 500], [400, 500]]], [{ class: 'primary', name: '中央通' }, [[0, 900], [2000, 900]]], [{ class: 'motorway', name: '神田橋出口' }, [[0, 0], [3000, 0]]]]],
+      ].flatMap(layer));
+      const r = L.extract(buf, 14, 14552, 6451), got = r.map(x => x[1] + x[0]).sort().join(',');
+      const road = r.find(x => x[1] === 'R'), mid = (14552 + 1000 / 4096) / 2 ** 14 * 360 - 180;
+      return got === ['R中央通', 'S大手町站', 's涩谷区'].sort().join(',') && Math.abs(road[2] - mid) < 1e-4 && L.extract(Buffer.alloc(0), 14, 0, 0).length === 0;
+    })());
+    ok('详细地名：重要的先放、重叠的让位、同一条路不重复、越近用越细的数据', (() => {
+      const N = require(path.join(ROOT, 'public', 'placenames.js'));
+      const c = (text, kind, x, y, o = {}) => ({ text, kind, rank: 1, x, y, ...o });
+      const got = N.layout([c('小路', 'd', 402, 300), c('川崎市', 'c', 400, 300), c('国道1号', 'R', 100, 100), c('国道1号', 'R', 250, 100), c('国道1号', 'R', 700, 500), c('屏幕外', 'c', 5000, 10)], 1000, 600).map(x => x.text).sort().join(',');
+      const keep = N.layout([c('甲村', 'v', 300, 300), c('乙村', 'v', 305, 300, { on: true })], 1000, 600)[0].text; // 正显示着的优先，不来回换
+      return got === ['国道1号', '国道1号', '川崎市'].sort().join(',') && keep === '乙村' && N.zoomFor(1500, 35) === 14 && N.zoomFor(1.5e5, 35) === 9 && N.tilesAround(179.99, 0, 10).every(t => t.x >= 0 && t.x < 1024) && N.layout([c('被挡住', 'c', 900, 300)], 1000, 600, [{ l: 800, t: 0, r: 1000, b: 600 }]).length === 0 && N.layout(Array.from({ length: 500 }, (_, i) => c('村' + i, 'v', (i % 25) * 120, Math.floor(i / 25) * 60)), 4000, 2000).length === 90;
+    })());
+    fs.mkdirSync(path.join(tmp, 'tile-cache', 'labels-1', '14', '100'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'tile-cache', 'labels-1', '14', '100', '200.json'), '[["测试镇","t",1,2,3]]');
+    ok('详细地名接口：看过的离线也有，没缓存的 404，参数越界拒绝', (await get('/tiles/labels/14/100/200.json')).body.includes('测试镇') && (await get('/tiles/labels/14/100/201.json')).status === 404 && (await get('/tiles/labels/15/1/1.json')).status === 404 && (await get('/tiles/labels/8/256/1.json')).status === 404);
+    ok('详细地名页面脚本', (await get('/placenames.js')).body.includes('PlaceNames') && (await get('/')).body.includes('placenames.js'));
     ok('瓦片参数越界被拒绝', (await get('/tiles/sat/3/99/0.jpg')).status === 404 && (await get('/tiles/xyz/0/0/0.jpg')).status !== 200);
     ok('地球引擎和国界数据', (await get('/vendor/cesium/Cesium.js')).status === 200 && (await get('/earth/borders.json')).status === 200 && (await get('/earth/labels.json')).body.includes('中国'));
     ok('地名数据（城市 / 省州 / 山峰 / 海域）', await (async () => { const r = await get('/earth/places.json'); if (r.status !== 200) return false; const p = JSON.parse(r.body); return p.c.length > 5000 && p.a.length > 3000 && p.p.some(x => x[0] === '珠穆朗玛峰') && p.c.some(x => x[0] === '东京'); })());
