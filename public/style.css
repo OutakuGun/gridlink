@@ -306,7 +306,9 @@ input[type=number].in::-webkit-inner-spin-button,input[type=number].in::-webkit-
 .met{display:grid;grid-template-columns:auto 1fr;align-items:baseline;gap:0 8px}
 .ml{font-size:10px;font-weight:800;letter-spacing:.12em;color:var(--dim)}
 .met b{font-family:var(--f-display);font-size:17px;font-weight:600;text-align:right;color:#fff;font-variant-numeric:tabular-nums}
-.met canvas{grid-column:1/-1;width:100%;height:30px;display:block;margin-top:4px}
+.met canvas{grid-column:1/-1;width:100%;height:26px;display:block;margin-top:3px}
+.msub{grid-column:1/-1;margin-top:1px;font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.msub:empty{display:none}
 .metx{padding:8px 4px 0;font-size:11px;color:var(--muted)}
 /* 磁盘：挂载点 + 发光占用条（75% 黄、90% 红并呼吸） */
 .mdisk{padding:12px 4px 0;display:grid;gap:6px}

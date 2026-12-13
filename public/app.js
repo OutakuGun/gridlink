@@ -269,8 +269,8 @@
     if (mt && mt.data && live) {
       const d = mt.data;
       metHtml = `<div class="mets">
-        <div class="met"><span class="ml">CPU</span><b id="mv-cpu">${d.cpu != null ? Math.round(d.cpu) + '%' : '…'}</b><canvas data-k="cpu"></canvas></div>
-        <div class="met"><span class="ml">内存</span><b id="mv-mem">${d.mem != null ? Math.round(d.mem) + '%' : '—'}</b><canvas data-k="mem"></canvas></div>
+        <div class="met" id="mt-cpu" title="${esc(cpuTip(d))}"><span class="ml">CPU</span><b id="mv-cpu">${d.cpu != null ? Math.round(d.cpu) + '%' : '…'}</b><span class="msub" id="mv-cpu-s">${esc(cpuSub(d))}</span><canvas data-k="cpu"></canvas></div>
+        <div class="met" id="mt-mem" title="${esc(memTip(d))}"><span class="ml">内存</span><b id="mv-mem">${d.mem != null ? Math.round(d.mem) + '%' : '—'}</b><span class="msub" id="mv-mem-s">${esc(memSub(d))}</span><canvas data-k="mem"></canvas></div>
         <div class="met"><span class="ml">入站</span><b id="mv-rx">${d.rx != null ? d.rx.toFixed(1) + ' Mb/s' : '…'}</b><canvas data-k="rx"></canvas></div>
         <div class="met"><span class="ml">出站</span><b id="mv-tx">${d.tx != null ? d.tx.toFixed(1) + ' Mb/s' : '…'}</b><canvas data-k="tx"></canvas></div>
       </div><div class="mdisk" id="mdisk">${diskHtml(d)}</div><div class="metx" id="metx">${metaLine(d)}</div>`;
@@ -350,9 +350,16 @@
     const txt = `${name} 磁盘快满了：${full.map(x => `${x.mount} ${Math.round(x.pct)}%`).join('、')}`;
     toast(txt, true); astroSay(txt, 'sad', 6000);
   }
+  // CPU、内存格子里的第二行：几核 + 型号；已用 / 总量。完整内容放在鼠标悬停提示里
+  const shortCpu = m => String(m || '').replace(/^(Intel|AMD)\s+/i, '').replace(/\s*@.*$/, '').replace(/\s+\d+-Core$/i, '');
+  const cpuSub = d => [d.cores ? `${d.cores} 核` : '', shortCpu(d.cpuModel)].filter(Boolean).join(' · ');
+  const cpuTip = d => [d.cores ? `${d.cores} 个逻辑核` : '', d.cpuModel || ''].filter(Boolean).join('\n');
+  const gb = v => (v >= 100 ? Math.round(v) : v.toFixed(1));
+  const memSub = d => (d.memTotalGiB ? `${d.memUsedGiB != null ? gb(d.memUsedGiB) + ' / ' : ''}${gb(d.memTotalGiB)} GiB` : '');
+  const memTip = d => (d.memTotalGiB ? `总内存 ${gb(d.memTotalGiB)} GiB${d.memUsedGiB != null ? `，已用 ${gb(d.memUsedGiB)} GiB，可用 ${gb(d.memTotalGiB - d.memUsedGiB)} GiB` : ''}` : '');
   function metaLine(d) {
     const up = d.uptime ? `已运行 ${Math.floor(d.uptime / 86400)} 天 ${Math.floor(d.uptime % 86400 / 3600)} 小时` : '';
-    return [d.load != null ? `负载 ${d.load.toFixed(2)}` : '', d.cores ? `${d.cores} 核` : '', d.memTotalGiB ? `内存 ${d.memTotalGiB.toFixed(1)} GiB` : '', up].filter(Boolean).join(' · ');
+    return [d.load != null ? `负载 ${d.load.toFixed(2)}` : '', up].filter(Boolean).join(' · '); // 核数和内存总量在上面的格子里
   }
   function onMetrics(m) {
     const cur = S.metrics[m.name] || (S.metrics[m.name] = { cpu: Array(40).fill(0), mem: Array(40).fill(0), rx: Array(40).fill(0), tx: Array(40).fill(0), data: null });
@@ -369,6 +376,8 @@
         const d = m.m;
         $('mv-cpu').textContent = d.cpu != null ? Math.round(d.cpu) + '%' : '…';
         $('mv-mem').textContent = d.mem != null ? Math.round(d.mem) + '%' : '—';
+        $('mv-cpu-s').textContent = cpuSub(d); $('mt-cpu').title = cpuTip(d);
+        $('mv-mem-s').textContent = memSub(d); $('mt-mem').title = memTip(d);
         $('mv-rx').textContent = d.rx != null ? d.rx.toFixed(1) + ' Mb/s' : '…';
         $('mv-tx').textContent = d.tx != null ? d.tx.toFixed(1) + ' Mb/s' : '…';
         $('mdisk').innerHTML = diskHtml(d);

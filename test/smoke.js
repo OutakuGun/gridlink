@@ -176,6 +176,8 @@ function get(p, headers = {}) {
     ok('终端交互（whoami）', /demo/.test(outText.replace(/\x1b\[[0-9;]*m/g, '').split('whoami').pop() || ''));
     const met = await waitFor(m => m.t === 'metrics' && m.name === 'demo' && m.m && m.m.cpu != null, 9000, 'metrics');
     ok('实时指标', met.m.cpu >= 0 && met.m.mem > 0 && met.m.rx >= 0);
+    ok('实时指标含核数、CPU 型号、内存已用 / 总量', met.m.cores === 8 && met.m.cpuModel === 'Intel Xeon Platinum 8259CL @ 2.50GHz' && Math.abs(met.m.memTotalGiB - 15.56) < 0.01 && met.m.memUsedGiB > 0 && met.m.memUsedGiB < met.m.memTotalGiB, JSON.stringify({ c: met.m.cores, m: met.m.cpuModel, t: met.m.memTotalGiB, u: met.m.memUsedGiB }));
+    ok('CPU 型号整理（ARM 用 lscpu、读不到为空）', (() => { const M = require(path.join(ROOT, 'lib', 'metrics.js')); return M.cpuModel('Model name:          Neoverse-N1') === 'Neoverse-N1' && M.cpuModel('') === null && M.cpuModel('model name : AMD EPYC 7R13 Processor') === 'AMD EPYC 7R13'; })());
     ok('实时指标含磁盘（占用 + 读写速度，过滤 tmpfs / EFI，根目录在前）', Array.isArray(met.m.disks) && met.m.disks.map(x => x.mount).join(',') === '/,/data' && Math.round(met.m.disks[1].pct) === 97 && met.m.dr >= 0 && met.m.dw > 0, JSON.stringify(met.m.disks));
     ok('磁盘解析（bind mount 去重、loop / snap / docker 排除、只算整块盘的读写）', (() => {
       const M = require(path.join(ROOT, 'lib', 'metrics.js'));

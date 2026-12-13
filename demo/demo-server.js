@@ -38,7 +38,8 @@ function fakeProc() {
     '/dev/sda2        102626232 63912240  33454872      66% /',
     'tmpfs              1631840     2104   1629736       1% /run',
     '/dev/sda1           523248     6220    517028       2% /boot/efi',
-    '/dev/sdb1        515927296 474653112  15039668      97% /data',
+    '/dev/sdb1        515927296 474653112  15039668      97% /data', '---',
+    'model name\t: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz',
   ].join('\n') + '\n';
 }
 

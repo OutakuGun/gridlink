@@ -266,7 +266,8 @@ function fakeProc(st, h) {
     'Filesystem     1024-blocks     Used Available Capacity Mounted on',
     `/dev/nvme0n1p2 ${200 * K} ${Math.round(200 * K * root / 100)} ${Math.round(200 * K * (1 - root / 100))} ${Math.round(root)}% /`,
     'tmpfs 8000000 2000 7998000 1% /run',
-    `/dev/nvme1n1 ${2048 * K} ${Math.round(2048 * K * data / 100)} ${Math.round(2048 * K * (1 - data / 100))} ${Math.round(data)}% /data`,
+    `/dev/nvme1n1 ${2048 * K} ${Math.round(2048 * K * data / 100)} ${Math.round(2048 * K * (1 - data / 100))} ${Math.round(data)}% /data`, '---',
+    h.role === 'ml' ? 'model name\t: AMD EPYC 7R13 Processor' : 'model name\t: Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz',
   ].join('\n') + '\n';
 }
 
